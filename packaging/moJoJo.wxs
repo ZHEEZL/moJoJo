@@ -1,0 +1,55 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="moJoJo" Manufacturer="ZHEEZL" Version="$(Version)" Scope="perUser"
+           InstallerVersion="500" UpgradeCode="2203A0F6-6313-4077-A571-DCB6A62D8832">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of moJoJo is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="MoJoJo.ico" SourceFile="$(Payload)\mojojo.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="MoJoJo.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ZHEEZL/moJoJo"/>
+    <StandardDirectory Id="ProgramMenuFolder"/>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="moJoJo">
+          <Component Id="Editor" Guid="A2BBF284-A65F-4FDB-955A-0C5CC4DE7B66">
+            <File Source="$(Payload)\moJoJo.exe"/>
+            <File Source="$(Payload)\mojojo.ico"/>
+            <File Source="$(Payload)\mojojo_host.dll"/>
+            <File Source="$(Payload)\Scintilla.dll"/>
+            <File Source="$(Payload)\Compilation.dll"/>
+            <File Source="$(Payload)\CompilerRT.dll"/>
+            <File Source="$(Payload)\Globals.dll"/>
+            <File Source="$(Payload)\RuntimeGlobals.dll"/>
+            <File Source="$(Payload)\LLVMSupport.dll"/>
+            <File Source="$(Payload)\install_mojo.ps1"/>
+            <File Source="$(Payload)\LICENSE"/>
+            <File Source="$(Payload)\Scintilla-License.txt"/>
+            <File Source="$(Payload)\README.md"/>
+            <Shortcut Id="Start" Directory="ProgramMenuFolder" Name="moJoJo"
+                      Target="[INSTALLFOLDER]moJoJo.exe" WorkingDirectory="INSTALLFOLDER"/>
+            <RegistryValue Root="HKCU" Key="Software\ZHEEZL\moJoJo" Name="InstallDir"
+                           Value="[INSTALLFOLDER]" Type="string" KeyPath="yes"/>
+            <RemoveFolder Id="RemoveEditor" On="uninstall"/>
+          </Component>
+          <Directory Id="FontsDir" Name="fonts">
+            <Component Id="Fonts" Guid="EADB40CA-B363-4CDA-9BF3-8BD32BA92937">
+              <File Source="$(Payload)\fonts\JetBrainsMono-Regular.ttf"/>
+              <File Source="$(Payload)\fonts\JetBrainsMono-Bold.ttf"/>
+              <File Source="$(Payload)\fonts\JetBrainsMono-Italic.ttf"/>
+              <File Source="$(Payload)\fonts\JetBrainsMono-BoldItalic.ttf"/>
+              <File Source="$(Payload)\fonts\JetBrainsMono-Medium.ttf"/>
+              <File Source="$(Payload)\fonts\OFL.txt"/>
+              <File Source="$(Payload)\fonts\OFL-Notice.txt"/>
+              <RegistryValue Root="HKCU" Key="Software\ZHEEZL\moJoJo" Name="Fonts"
+                             Value="[FontsDir]" Type="string" KeyPath="yes"/>
+              <RemoveFolder Id="RemoveFonts" On="uninstall"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="moJoJo" Level="1">
+      <ComponentRef Id="Editor"/>
+      <ComponentRef Id="Fonts"/>
+    </Feature>
+  </Package>
+</Wix>

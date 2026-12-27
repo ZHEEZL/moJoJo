@@ -1,6 +1,7 @@
 """moJoJo v1.0.0 — native Mojo IDE redesigned after JetBrains PyCharm New UI (Islands)."""
 
-from std.collections import List
+from std.collections import Dict, List
+from src.ui.i18n import russian_catalog
 from src.platform import host
 from src.ui.theme import (
     Theme,
@@ -38,6 +39,12 @@ from src.ui.model import (
     POPUP_PROJECTS,
     POPUP_THEME,
     POPUP_GIT_BRANCHES,
+    POPUP_STRUCTURE,
+    POPUP_INTENTIONS,
+    POPUP_BOOKMARKS,
+    POPUP_FILE_INPUT,
+    POPUP_DIFF,
+    POPUP_OPEN_PROJECT,
     LEFT_PROJECT,
     LEFT_STRUCTURE,
     LEFT_GIT,
@@ -47,6 +54,7 @@ from src.ui.model import (
     BOT_SEARCH,
     BOT_GIT,
     BOT_EMIT,
+    BOT_TODO,
     A_NONE,
     A_MENU_FILE,
     A_MENU_EDIT,
@@ -252,10 +260,48 @@ from src.ui.model import (
     A_GIT_POPUP_BACK,
     A_GIT_FETCH,
     A_GIT_OPEN_COMMIT,
+    A_NAV_BACK,
+    A_NAV_FORWARD,
+    A_STRUCT_POPUP,
+    A_STRUCT_POPUP_PICK,
+    A_INTENTION_PICK,
+    A_OPTIMIZE_IMPORTS,
+    A_BOOKMARK_TOGGLE,
+    A_BOOKMARK_POPUP,
+    A_BOOKMARK_PICK,
+    A_BOOKMARK_DEL,
+    A_MC_ADD_NEXT,
+    A_MC_DROP_LAST,
+    A_MC_SELECT_ALL,
+    A_TODO_REFRESH,
+    A_TODO_FILTER,
+    A_TODO_PICK,
+    A_PALETTE_SCOPE,
+    A_TREE_NEW_FILE,
+    A_TREE_NEW_DIR,
+    A_TREE_RENAME,
+    A_TREE_DELETE,
+    A_TREE_COPY_PATH,
+    A_TREE_REVEAL,
+    A_FILE_INPUT_APPLY,
+    A_FILE_INPUT_CLOSE,
+    A_FILE_INPUT_FIELD,
+    A_TAB_CLOSE_OTHERS,
+    A_TAB_CLOSE_ALL,
+    A_TAB_COPY_PATH,
+    A_TAB_REVEAL,
+    A_GIT_SHOW_DIFF,
+    A_DIFF_CLOSE,
+    A_OPEN_PROJ_THIS,
+    A_OPEN_PROJ_NEW,
+    A_OPEN_PROJ_CANCEL,
+    A_UI_LANGUAGE,
     Tab,
     Hit,
     PopupItem,
     PaletteItem,
+    NavSpot,
+    Bookmark,
     menu_item,
     menu_sep,
 )
@@ -272,7 +318,22 @@ from src.graphics.canvas import (
 )
 from src.ui import icons
 from src.editor import scintilla
-from src.editor.lexer import lex, compute_fold_levels
+from src.editor.commands import line_comment, parse_location
+from src.editor.lexer import lex, lex_for_file, language_name, compute_fold_levels
+from src.editor.git_gutter import (
+    GutterMark,
+    GUTTER_ADD,
+    GUTTER_MOD,
+    GUTTER_DEL,
+    compute_git_gutter,
+    git_status_for_path,
+)
+from src.editor.multicursor import (
+    add_next_occurrence,
+    drop_last_occurrence,
+    select_all_occurrences,
+    selection_status_text,
+)
 from src.core.paths import dir_name, file_name, join, stem, ext_lower, path_eq
 from src.core.util import (
     split_lines,
@@ -294,10 +355,14 @@ from src.core.util import (
 )
 from src.settings.settings import (
     Settings,
+    ProjectWorkspace,
     load_settings,
     save_settings,
     load_session,
     save_session,
+    save_project_workspace,
+    load_project_workspace,
+    workspace_file,
     recent_list,
     recent_add,
     write_lock,
@@ -315,6 +380,52 @@ from src.workspace.search import (
     count_rename_in_project,
     rename_in_project,
     collect_project_files,
+)
+from src.workspace.todo import TodoItem, scan_project_todos
+from src.language.intentions import (
+    Intention,
+    INT_FIXIT,
+    INT_AUTO_IMPORT,
+    INT_TOGGLE_DEF_FN,
+    INT_ADD_DOCSTRING,
+    INT_OPTIMIZE_IMPORTS,
+    INT_WRAP_TRY,
+    INT_C_AUTO_INCLUDE,
+    INT_C_ADD_PRAGMA_ONCE,
+    INT_C_ADD_HEADER_GUARD,
+    INT_C_CONVERT_GUARD,
+    INT_C_WRAP_EXTERN_C,
+    INT_C_TOGGLE_INCLUDE_STYLE,
+    INT_C_ADD_DOXYGEN,
+    INT_C_USE_NULLPTR,
+    INT_C_INVERT_IF,
+    INT_C_WRAP_TRY,
+    INT_C_WRAP_IF,
+    INT_C_WRAP_IFDEF,
+    INT_C_SPLIT_DECL,
+    INT_C_GEN_BODY,
+    INT_C_OPTIMIZE_INCLUDES,
+    is_c_family_path,
+    collect_intentions,
+    insert_import_line,
+    optimize_imports_for_file,
+    toggle_def_fn_line,
+    add_docstring_below,
+    wrap_line_try_except,
+    insert_c_include,
+    add_c_pragma_once,
+    add_c_header_guard,
+    convert_pragma_once_to_guard,
+    wrap_c_extern_c,
+    toggle_c_include_style,
+    add_c_doxygen_above,
+    replace_c_null_with_nullptr,
+    invert_c_if_line,
+    wrap_c_line_try_catch,
+    wrap_c_line_if,
+    wrap_c_line_ifdef,
+    split_c_decl_line,
+    generate_c_func_body,
 )
 from src.language.index import (
     Symbol,
@@ -355,6 +466,7 @@ from src.git.repo import (
     git_local_upstream,
     git_commit_files,
     git_diff,
+    git_commit_diff,
     git_stage_all,
     git_rollback_file,
     git_commit_checked,
@@ -365,6 +477,7 @@ from src.git.repo import (
     git_push,
     git_pull,
 )
+from src.git.graph import GraphRow, MAX_GRAPH_LANES, compute_commit_graph
 from src.compiler.sdk import Sdk, detect_sdk
 from src.compiler.runner import (
     Job,
@@ -396,7 +509,7 @@ from src.compiler.diagnostics import (
     count_warnings,
 )
 
-comptime APP_VERSION = "1.0.1"
+comptime APP_VERSION = "1.1.0"
 comptime VSCROLL_W = 14
 comptime HSCROLL_H = 10
 
@@ -452,7 +565,13 @@ def _file_icon(name: String) -> Int:
         return icons.ICON_FILE_CFG
     if ext == ".ps1" or ext == ".sh" or ext == ".bat" or ext == ".cmd":
         return icons.ICON_FILE_SCRIPT
-    if ext == ".cpp" or ext == ".c" or ext == ".h" or ext == ".hpp" or ext == ".py" or ext == ".js" or ext == ".ts" or ext == ".rs":
+    if (
+        ext == ".cpp" or ext == ".c" or ext == ".cc" or ext == ".cxx" or ext == ".c++"
+        or ext == ".h" or ext == ".hpp" or ext == ".hh" or ext == ".hxx" or ext == ".h++"
+        or ext == ".ipp" or ext == ".inl" or ext == ".tpp" or ext == ".cu" or ext == ".cuh"
+        or ext == ".m" or ext == ".mm"
+        or ext == ".py" or ext == ".js" or ext == ".ts" or ext == ".rs"
+    ):
         return icons.ICON_FILE_CODE
     return icons.ICON_FILE
 
@@ -517,6 +636,7 @@ def _load_app_icon() -> None:
 
 struct App(Movable):
     var settings: Settings
+    var translations: Dict[String, String]
     var theme: Theme
     var sdk: Sdk
     var project: Project
@@ -582,6 +702,7 @@ struct App(Movable):
     var output_scroll: Int
     var output_stick: Bool
     var tab_scroll: Int
+    var tab_scroll_ensure: Bool
     var vscroll_first: Int
     var vscroll_on_scr: Int
     var vscroll_total: Int
@@ -611,6 +732,7 @@ struct App(Movable):
     var clone_msg: String
     var clone_busy: Bool
     var clone_target: String
+    var pending_open_project: String
     # Tab drag
     var tab_drag_idx: Int
     var tab_drag_x: Int
@@ -631,6 +753,11 @@ struct App(Movable):
     var complete_ctx: Int
     var hover_sym: Symbol
     var hover_mod: String
+    var hover_from_mouse: Bool
+    var hover_in_popup: Bool
+    var hover_hide_at_ms: Int
+    var hover_anchor_x: Int
+    var hover_anchor_y: Int
     var last_hl_word: String
     var sig_sym: Symbol
     var sig_arg: Int
@@ -723,10 +850,32 @@ struct App(Movable):
     var plugin_tab: Int     # 0 = Marketplace, 1 = Installed
     var plugin_sel: Int
     var settings_search: String
+    # PyCharm v1.1 features: Nav history, Git gutter, Bookmarks, TODOs, Structure popup, Intentions, File ops, Diff
+    var nav_back: List[NavSpot]
+    var nav_fwd: List[NavSpot]
+    var git_gutter: List[GutterMark]
+    var bookmarks: List[Bookmark]
+    var todos: List[TodoItem]
+    var todo_scroll: Int
+    var todo_filter: Int          # 0 = All, 1 = Current file, 2 = FIXME/BUG
+    var palette_scope: Int        # 0 = All, 1 = Files, 2 = Symbols, 3 = Actions
+    var struct_query: String
+    var struct_filtered: List[Int]
+    var intentions: List[Intention]
+    var ctx_tree_idx: Int
+    var ctx_tab_idx: Int
+    var file_input_mode: Int      # 1 = New File, 2 = New Dir, 3 = Rename
+    var file_input_base: String
+    var file_input_text: String
+    var file_input_msg: String
+    var diff_title: String
+    var diff_content: String
+    var diff_scroll: Int
 
     def __init__(out self, st: Settings, sdk: Sdk):
         var tkind = clamp_int(st.theme, 0, theme_count() - 1)
         self.settings = st.copy()
+        self.translations = russian_catalog()
         self.settings.theme = tkind
         self.theme = make_theme(tkind)
         if st.accent.byte_length() > 0:
@@ -758,7 +907,7 @@ struct App(Movable):
         self.panel_open = st.panel_open
         self.panel_h = 244
         self.panel_h_cur = 0
-        self.bottom_tab = clamp_int(st.bottom_tab, 0, 5)
+        self.bottom_tab = clamp_int(st.bottom_tab, 0, 6)
         self.menu_strip_open = st.menu_bar
         self.drag = 0
         self.drag_x = 0
@@ -794,6 +943,7 @@ struct App(Movable):
         self.output_scroll = 0
         self.output_stick = True
         self.tab_scroll = 0
+        self.tab_scroll_ensure = True
         self.vscroll_first = 0
         self.vscroll_on_scr = 1
         self.vscroll_total = 1
@@ -822,6 +972,7 @@ struct App(Movable):
         self.clone_msg = ""
         self.clone_busy = False
         self.clone_target = ""
+        self.pending_open_project = ""
         self.tab_drag_idx = -1
         self.tab_drag_x = 0
         self.tab_drag_active = False
@@ -839,6 +990,11 @@ struct App(Movable):
         self.complete_ctx = 0
         self.hover_sym = Symbol("", 0, "", 0, "", "", 0)
         self.hover_mod = ""
+        self.hover_from_mouse = False
+        self.hover_in_popup = False
+        self.hover_hide_at_ms = 0
+        self.hover_anchor_x = 0
+        self.hover_anchor_y = 0
         self.last_hl_word = ""
         self.sig_sym = Symbol("", 0, "", 0, "", "", 0)
         self.sig_arg = 0
@@ -916,14 +1072,56 @@ struct App(Movable):
         self.emit_is_asm = False
         self.emit_text = ""
         self.emit_path = ""
-        self.emit_status = "Press LLVM IR or ASM to compile the active file."
+        self.emit_status = ""
         self.emit_scroll = 0
         self.plugins = discover_plugins("")
         self.plugin_tab = 0
         self.plugin_sel = 0
         self.settings_search = ""
+        self.nav_back = List[NavSpot]()
+        self.nav_fwd = List[NavSpot]()
+        self.git_gutter = List[GutterMark]()
+        self.bookmarks = List[Bookmark]()
+        self.todos = List[TodoItem]()
+        self.todo_scroll = 0
+        self.todo_filter = 0
+        self.palette_scope = 0
+        self.struct_query = ""
+        self.struct_filtered = List[Int]()
+        self.intentions = List[Intention]()
+        self.ctx_tree_idx = -1
+        self.ctx_tab_idx = -1
+        self.file_input_mode = 0
+        self.file_input_base = ""
+        self.file_input_text = ""
+        self.file_input_msg = ""
+        self.diff_title = ""
+        self.diff_content = ""
+        self.diff_scroll = 0
 
     # ------------------------------------------------------------------ state
+
+    def _tr(self, label: String) -> String:
+        if self.settings.russian:
+            return self.translations.get(label, label)
+        return label
+
+    def _set_ui_language(mut self, russian: Bool) -> None:
+        if self.settings.russian == russian:
+            return
+        self.settings.russian = russian
+        save_settings(self.settings)
+        host.set_ui_language(russian, self._tr("Welcome to moJoJo"))
+        self.status_msg = self._tr("UI language changed")
+        self.find_msg = ""
+        self.search_msg = ""
+        if self.has_tab() and self.sci_visible:
+            self._refresh_code_vision(scintilla.get_text())
+        if self.welcome_on:
+            self._draw_welcome()
+        if self.popup_kind == POPUP_SETTINGS:
+            self.draw_popup()
+        self.dirty = True
 
     def has_tab(self) -> Bool:
         return self.active >= 0 and self.active < len(self.tabs)
@@ -945,21 +1143,59 @@ struct App(Movable):
                 t = tag + " - " + self.project.name() + " - moJoJo"
             else:
                 t = tag + " - moJoJo"
+        elif self.project.root.byte_length() > 0:
+            t = self.project.name() + " - moJoJo"
         if t != self.title:
             self.title = t
             host.set_title(t)
 
     def _save_session_state(self) -> None:
         var paths = List[String]()
+        var lines = List[Int]()
+        var cols = List[Int]()
+        var scrolls = List[Int]()
         var act = 0
+        var live_ln = 1
+        var live_cl = 1
+        var live_sc = 0
+        if self.has_tab() and self.sci_visible:
+            var b = List[Int32](length=4, fill=0)
+            host.sci_get_caret(b)
+            live_ln = max(1, Int(b[0]))
+            live_cl = max(1, Int(b[1]))
+            live_sc = max(0, scintilla.get_top_line())
         for k in range(len(self.tabs)):
             if self.tabs[k].path.byte_length() > 0:
                 if k == self.active:
                     act = len(paths)
+                    lines.append(live_ln if self.sci_visible else max(1, self.tabs[k].line))
+                    cols.append(live_cl if self.sci_visible else max(1, self.tabs[k].col))
+                    scrolls.append(live_sc if self.sci_visible else max(0, self.tabs[k].top_line))
+                else:
+                    lines.append(max(1, self.tabs[k].line))
+                    cols.append(max(1, self.tabs[k].col))
+                    scrolls.append(max(0, self.tabs[k].top_line))
                 paths.append(self.tabs[k].path)
         if len(paths) == 0:
             act = 0
         save_session(paths, act, self.project.root)
+        if self.project.root.byte_length() > 0:
+            var bms = List[String]()
+            for k in range(len(self.bookmarks)):
+                var bm = self.bookmarks[k].copy()
+                if bm.path.byte_length() > 0:
+                    bms.append(bm.path + "|" + String(bm.line) + "|" + bm.preview)
+            var ws = ProjectWorkspace(
+                self.project.root,
+                paths^,
+                lines^,
+                cols^,
+                scrolls^,
+                act,
+                self.project.expanded.copy(),
+                bms^,
+            )
+            save_project_workspace(ws)
 
     def _poll_caret(mut self) -> None:
         if not self.has_tab():
@@ -992,8 +1228,14 @@ struct App(Movable):
         self.hscroll_vw = max(1, Int(s[5]))
         return changed
 
-    def _refresh_outline(mut self) -> None:
+    def _has_language_tools(self) -> Bool:
         if not self.has_tab():
+            return False
+        var lang = language_name(self.tabs[self.active].path)
+        return lang == "Mojo" or lang == "Python"
+
+    def _refresh_outline(mut self) -> None:
+        if not self._has_language_tools():
             self.outline = List[Symbol]()
             return
         var txt = scintilla.get_text()
@@ -1004,11 +1246,15 @@ struct App(Movable):
             return
         host.sci_target(0)
         var txt = scintilla.get_text()
-        var lx = lex(txt)
+        var path = self.tabs[self.active].path
+        var lx = lex_for_file(txt, path)
         scintilla.apply_lex(lx)
         var folds = compute_fold_levels(txt)
         scintilla.set_fold_levels(folds[0], folds[1], len(folds[0]))
-        self.outline = index_text(txt, self.tabs[self.active].path)
+        if self._has_language_tools():
+            self.outline = index_text(txt, path)
+        else:
+            self.outline = List[Symbol]()
         self._refresh_code_vision(txt)
         self._update_braces()
         if self.split_on and host.sci_split_exists():
@@ -1020,6 +1266,322 @@ struct App(Movable):
             host.sci_target(2)
             scintilla.apply_lex(lx)
             host.sci_target(0)
+
+    def _push_nav(mut self) -> None:
+        if not self.has_tab():
+            return
+        var p = self.tabs[self.active].path
+        if p.byte_length() == 0:
+            return
+        self._poll_caret()
+        var ln = max(1, self.tabs[self.active].line)
+        var cl = max(1, self.tabs[self.active].col)
+        if len(self.nav_back) > 0:
+            var top = self.nav_back[len(self.nav_back) - 1].copy()
+            if path_eq(top.path, p) and abs(top.line - ln) <= 2:
+                return
+        self.nav_back.append(NavSpot(p, ln, cl))
+        if len(self.nav_back) > 64:
+            var keep = List[NavSpot]()
+            for k in range(1, len(self.nav_back)):
+                keep.append(self.nav_back[k].copy())
+            self.nav_back = keep^
+        self.nav_fwd = List[NavSpot]()
+
+    def _nav_go_back(mut self) -> None:
+        if len(self.nav_back) == 0:
+            self.status_msg = self._tr("Navigation history empty")
+            self.dirty = True
+            return
+        if self.has_tab() and self.tabs[self.active].path.byte_length() > 0:
+            self._poll_caret()
+            self.nav_fwd.append(
+                NavSpot(self.tabs[self.active].path, max(1, self.tabs[self.active].line), max(1, self.tabs[self.active].col))
+            )
+        var spot = self.nav_back.pop()
+        if host.fs_exists(spot.path):
+            self.open_path(spot.path)
+            host.sci_goto(max(0, spot.line - 1), max(0, spot.col - 1))
+            host.sci_focus()
+            self.status_msg = self._tr("Back -> ") + file_name(spot.path) + ":" + String(spot.line)
+            self.dirty = True
+
+    def _nav_go_forward(mut self) -> None:
+        if len(self.nav_fwd) == 0:
+            self.status_msg = self._tr("No forward navigation target")
+            self.dirty = True
+            return
+        if self.has_tab() and self.tabs[self.active].path.byte_length() > 0:
+            self._poll_caret()
+            self.nav_back.append(
+                NavSpot(self.tabs[self.active].path, max(1, self.tabs[self.active].line), max(1, self.tabs[self.active].col))
+            )
+        var spot = self.nav_fwd.pop()
+        if host.fs_exists(spot.path):
+            self.open_path(spot.path)
+            host.sci_goto(max(0, spot.line - 1), max(0, spot.col - 1))
+            host.sci_focus()
+            self.status_msg = self._tr("Forward -> ") + file_name(spot.path) + ":" + String(spot.line)
+            self.dirty = True
+
+    def _refresh_git_gutter(mut self) -> None:
+        self.git_gutter = List[GutterMark]()
+        if not self.has_tab():
+            return
+        host.sci_target(0)
+        scintilla.clear_git_markers()
+        if not self.git.is_repo or self.git.repo_root.byte_length() == 0:
+            return
+        var path = self.tabs[self.active].path
+        if path.byte_length() == 0:
+            return
+        self.git_gutter = compute_git_gutter(self.git.repo_root, path)
+        for i in range(len(self.git_gutter)):
+            scintilla.add_git_marker(self.git_gutter[i].line0, self.git_gutter[i].kind)
+
+    def _apply_bookmark_markers(self) -> None:
+        if not self.has_tab():
+            return
+        host.sci_target(0)
+        scintilla.clear_bookmark_markers()
+        var path = self.tabs[self.active].path
+        if path.byte_length() == 0:
+            return
+        for i in range(len(self.bookmarks)):
+            if path_eq(self.bookmarks[i].path, path):
+                scintilla.add_bookmark_marker(max(0, self.bookmarks[i].line - 1))
+
+    def _toggle_bookmark_at(mut self, line1: Int) -> None:
+        if not self.has_tab():
+            return
+        var path = self.tabs[self.active].path
+        if path.byte_length() == 0:
+            self.status_msg = self._tr("Save file before adding bookmarks")
+            self.dirty = True
+            return
+        var found = -1
+        for i in range(len(self.bookmarks)):
+            if path_eq(self.bookmarks[i].path, path) and self.bookmarks[i].line == line1:
+                found = i
+                break
+        if found >= 0:
+            var rest = List[Bookmark]()
+            for i in range(len(self.bookmarks)):
+                if i != found:
+                    rest.append(self.bookmarks[i].copy())
+            self.bookmarks = rest^
+            self.status_msg = self._tr("Removed bookmark at line ") + String(line1)
+        else:
+            var prev = str_strip(trim_cr(scintilla.get_line(max(0, line1 - 1))))
+            if prev.byte_length() > 80:
+                prev = substr(prev, 0, 77) + "..."
+            self.bookmarks.append(Bookmark(path, line1, prev))
+            self.status_msg = self._tr("Added bookmark at ") + file_name(path) + ":" + String(line1)
+        self._apply_bookmark_markers()
+        self.dirty = True
+
+    def _open_bookmarks_popup(mut self) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.popup_kind = POPUP_BOOKMARKS
+        self.popup_hot = 0 if len(self.bookmarks) > 0 else -1
+        self.popup_w = min(520, max(360, self.w - 80))
+        self.popup_h = clamp_int(96 + max(1, min(len(self.bookmarks), 10)) * 32, 160, 420)
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(HEADER_H + 14, (self.h - self.popup_h) // 3)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _refresh_todos(mut self) -> None:
+        var root = self._project_root()
+        if root.byte_length() == 0:
+            self.todos = List[TodoItem]()
+            return
+        self.todos = scan_project_todos(root, 300)
+        self.todo_scroll = 0
+
+    def _open_structure_popup(mut self) -> None:
+        if not self.has_tab():
+            return
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self._refresh_outline()
+        self.struct_query = ""
+        self._structure_refilter()
+        self.popup_kind = POPUP_STRUCTURE
+        self.popup_hot = 0 if len(self.struct_filtered) > 0 else -1
+        self.popup_w = min(480, max(340, self.w - 80))
+        self.popup_h = 392
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(HEADER_H + 14, (self.h - self.popup_h) // 3)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _structure_refilter(mut self) -> None:
+        var out = List[Int]()
+        var ql = str_strip(self.struct_query).lower()
+        for k in range(len(self.outline)):
+            if ql.byte_length() == 0 or str_find(self.outline[k].name.lower(), ql) >= 0:
+                out.append(k)
+        self.struct_filtered = out^
+        self.popup_hot = 0 if len(self.struct_filtered) > 0 else -1
+
+    def _structure_pick(mut self, filt_idx: Int) -> None:
+        if filt_idx < 0 or filt_idx >= len(self.struct_filtered):
+            self.close_popup()
+            return
+        var oi = self.struct_filtered[filt_idx]
+        if oi >= 0 and oi < len(self.outline):
+            var sym = self.outline[oi].copy()
+            self.close_popup()
+            self._push_nav()
+            host.sci_goto_line(sym.line)
+            host.sci_focus()
+            self._poll_caret()
+            self.status_msg = self._tr("Structure -> ") + sym.name + self._tr(" (line ") + String(sym.line) + ")"
+            self.dirty = True
+
+    def _open_diff_viewer(mut self, title: String, content: String) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.diff_title = title
+        self.diff_content = content if content.byte_length() > 0 else self._tr("[No diff changes to display]")
+        self.diff_scroll = 0
+        self.popup_kind = POPUP_DIFF
+        self.popup_hot = -1
+        self.popup_w = clamp_int(self.w - 96, 560, 960)
+        self.popup_h = clamp_int(self.h - 110, 360, 660)
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(HEADER_H + 8, (self.h - self.popup_h) // 2)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _open_file_input(mut self, mode: Int, base_path: String, init_text: String = "") -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.file_input_mode = mode
+        self.file_input_base = base_path
+        self.file_input_text = init_text
+        self.file_input_msg = ""
+        self.popup_kind = POPUP_FILE_INPUT
+        self.popup_hot = -1
+        self.popup_w = 400
+        self.popup_h = 166
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(HEADER_H + 20, (self.h - self.popup_h) // 3)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _apply_file_input(mut self) -> None:
+        var name = str_strip(self.file_input_text)
+        if name.byte_length() == 0:
+            self.file_input_msg = self._tr("Enter a name")
+            self.draw_popup()
+            return
+        if str_find(name, "\\") >= 0 or str_find(name, "/") >= 0 or str_find(name, ":") >= 0:
+            self.file_input_msg = self._tr("Name must not contain path separators")
+            self.draw_popup()
+            return
+        if self.file_input_mode == 1:  # New File
+            var dst = join(self.file_input_base, name)
+            if host.fs_exists(dst):
+                self.file_input_msg = self._tr("Already exists: ") + name
+                self.draw_popup()
+                return
+            var init_src = ""
+            if ext_lower(name) == ".mojo":
+                init_src = "\"\"\"" + stem(name) + " module.\"\"\"\n\n"
+            if not host.fs_write(dst, init_src):
+                self.file_input_msg = self._tr("Could not create file")
+                self.draw_popup()
+                return
+            self.close_popup()
+            self.project.refresh()
+            self._reindex()
+            self._refresh_git_now()
+            self.open_path(dst)
+            self.status_msg = self._tr("Created ") + name
+            self.dirty = True
+        elif self.file_input_mode == 2:  # New Directory
+            var dst = join(self.file_input_base, name)
+            if host.fs_exists(dst):
+                self.file_input_msg = self._tr("Directory already exists")
+                self.draw_popup()
+                return
+            if not host.fs_mkdirs(dst):
+                self.file_input_msg = self._tr("Could not create directory")
+                self.draw_popup()
+                return
+            self.close_popup()
+            self.project.refresh()
+            self.status_msg = self._tr("Created directory ") + name
+            self.dirty = True
+        elif self.file_input_mode == 3:  # Rename File / Folder
+            var old_p = self.file_input_base
+            var parent = dir_name(old_p)
+            var new_p = join(parent, name)
+            if path_eq(old_p, new_p):
+                self.close_popup()
+                return
+            if host.fs_exists(new_p):
+                self.file_input_msg = self._tr("Target already exists: ") + name
+                self.draw_popup()
+                return
+            if not host.fs_rename(old_p, new_p):
+                self.file_input_msg = self._tr("Rename failed (file may be in use)")
+                self.draw_popup()
+                return
+            for k in range(len(self.tabs)):
+                if path_eq(self.tabs[k].path, old_p):
+                    self.tabs[k].path = new_p
+                    self.tabs[k].name = file_name(new_p)
+            for k in range(len(self.bookmarks)):
+                if path_eq(self.bookmarks[k].path, old_p):
+                    self.bookmarks[k].path = new_p
+            self.close_popup()
+            self.project.refresh()
+            self._reindex()
+            if self.has_tab() and path_eq(self.tabs[self.active].path, new_p):
+                self.refresh_lex()
+                self._apply_diag_marks()
+            self._refresh_git_now()
+            self._update_title()
+            self._save_session_state()
+            self.status_msg = self._tr("Renamed to ") + name
+            self.dirty = True
+
+    def _delete_tree_target(mut self, target_path: String, is_dir: Bool) -> None:
+        if target_path.byte_length() == 0:
+            return
+        var kind_lbl = self._tr("folder and ALL its contents") if is_dir else self._tr("file")
+        var ok = host.confirm(
+            self._tr("Delete ") + (self._tr("Directory") if is_dir else self._tr("File")),
+            self._tr("Permanently delete ") + kind_lbl + "?\n\n" + target_path,
+        )
+        if ok != 1:
+            return
+        # Close any open tab pointing at this file
+        for k in range(len(self.tabs) - 1, -1, -1):
+            if path_eq(self.tabs[k].path, target_path):
+                self.tabs[k].dirty = False
+                self.close_tab(k)
+        var removed = host.fs_remove_dir(target_path) if is_dir else host.fs_remove(target_path)
+        if removed:
+            self.project.refresh()
+            self._reindex()
+            self._refresh_git_now()
+            self.status_msg = self._tr("Deleted ") + file_name(target_path)
+        else:
+            self.status_msg = self._tr("Could not delete ") + file_name(target_path)
+        self.dirty = True
 
     def _refresh_code_vision(mut self, txt: String) -> None:
         host.sci_target(0)
@@ -1037,16 +1599,16 @@ struct App(Movable):
             if do_cv and sym.depth == 0 and (sym.kind == SYM_FUNC or sym.kind == SYM_STRUCT):
                 var occ = _count_word_occurrences(txt, sym.name) - 1
                 if occ == 0:
-                    scintilla.set_eol_annot(sym.line - 1, "  no usages")
+                    scintilla.set_eol_annot(sym.line - 1, self._tr("  no usages"))
                 elif occ == 1:
-                    scintilla.set_eol_annot(sym.line - 1, "  1 usage")
+                    scintilla.set_eol_annot(sym.line - 1, self._tr("  1 usage"))
                 elif occ > 1:
-                    scintilla.set_eol_annot(sym.line - 1, "  " + String(occ) + " usages")
+                    scintilla.set_eol_annot(sym.line - 1, "  " + String(occ) + self._tr(" usages"))
 
     def _jump_diag(mut self, delta: Int) -> None:
         var all_d = self._all_diags()
         if len(all_d) == 0:
-            self.status_msg = "No problems"
+            self.status_msg = self._tr("No problems")
             self.dirty = True
             return
         var cur_path = self.tabs[self.active].path if self.has_tab() else ""
@@ -1091,7 +1653,7 @@ struct App(Movable):
         return out^
 
     def _refresh_import_diags(mut self) -> None:
-        if not self.has_tab():
+        if not self._has_language_tools():
             self.import_diags = List[Diag]()
             return
         var path = self.tabs[self.active].path
@@ -1162,7 +1724,7 @@ struct App(Movable):
             self.settings.font_size = fs
             self.reconfigure_editor()
             save_settings(self.settings)
-            self.status_msg = "Font size: " + String(fs) + " px"
+            self.status_msg = self._tr("Font size: ") + String(fs) + " px"
             self.dirty = True
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
@@ -1231,7 +1793,7 @@ struct App(Movable):
             return
 
         # 3) PyCharm Smart Auto-Dedent when finishing `else:`, `elif ...:`, `except:`, `finally:`, `case ...:`
-        if ch == 58:  # ':'
+        if ch == 58 and self._has_language_tools():
             var cur_ln = scintilla.line_from_position(pos)
             var cur_ind = scintilla.line_indent(cur_ln)
             if cur_ind >= 4:
@@ -1279,13 +1841,13 @@ struct App(Movable):
                 scintilla.insert_at_caret(inner)
                 self.autoclose_busy = False
                 return
-            var code_part = self._strip_line_comment(prev_raw)
+            var code_part = self._strip_line_comment(prev_raw) if self._has_language_tools() else str_strip(prev_raw)
             var target_ind = ind
             if code_part.byte_length() > 0:
                 var last_c = Int(code_part.unsafe_ptr()[code_part.byte_length() - 1])
-                if last_c == 58 or last_c == 40 or last_c == 91 or last_c == 123:
+                if (last_c == 58 and self._has_language_tools()) or last_c == 40 or last_c == 91 or last_c == 123:
                     target_ind = ind + 4
-                elif ind >= 4 and (
+                elif ind >= 4 and self._has_language_tools() and (
                     code_part == "return"
                     or starts_with(code_part, "return ")
                     or code_part == "break"
@@ -1380,33 +1942,41 @@ struct App(Movable):
     def _toggle_line_comment(mut self) -> None:
         if not self.has_tab():
             return
+        var marker = line_comment(self.tabs[self.active].path)
+        if marker.byte_length() == 0:
+            self.status_msg = self._tr("No line comments for this file type")
+            self.dirty = True
+            return
         var s = scintilla.get_sel_start()
         var e = scintilla.get_sel_end()
         var l0 = scintilla.line_from_position(s)
-        var l1 = scintilla.line_from_position(max(s, e - (1 if e > s else 0)))
+        var l1 = scintilla.line_from_position(max(s, e - 1))
         var all_commented = True
+        var nonempty = False
         for ln in range(l0, l1 + 1):
-            var txt = trim_cr(scintilla.get_line(ln))
-            var st = str_strip(txt)
-            if st.byte_length() > 0 and not starts_with(st, "#"):
-                all_commented = False
-                break
+            var st = str_strip(scintilla.get_line(ln))
+            if st.byte_length() > 0:
+                nonempty = True
+                if not starts_with(st, marker):
+                    all_commented = False
+                    break
+        if not nonempty:
+            return
         scintilla.begin_undo()
         for ln in range(l0, l1 + 1):
-            var line_start = scintilla.position_from_line(ln)
-            var txt = trim_cr(scintilla.get_line(ln))
-            if str_strip(txt).byte_length() == 0:
+            var at = scintilla.line_indent_position(ln)
+            if at >= scintilla.line_end_position(ln):
                 continue
             if all_commented:
-                var i = 0
-                while i < txt.byte_length() and Int(txt.unsafe_ptr()[i]) == 32:
-                    i += 1
-                if i < txt.byte_length() and Int(txt.unsafe_ptr()[i]) == 35:
-                    var del_len = 2 if (i + 1 < txt.byte_length() and Int(txt.unsafe_ptr()[i + 1]) == 32) else 1
-                    scintilla.delete_range(line_start + i, del_len)
+                var size = marker.byte_length()
+                if scintilla.char_at(at + size) == 32:
+                    size += 1
+                scintilla.delete_range(at, size)
             else:
-                scintilla.set_sel(line_start, line_start)
-                scintilla.insert_at_caret("# ")
+                scintilla.set_sel(at, at)
+                scintilla.insert_at_caret(marker + " ")
+        if l1 > l0:
+            scintilla.set_sel(scintilla.position_from_line(l0), scintilla.line_end_position(l1))
         scintilla.end_undo()
         self.tabs[self.active].dirty = True
         self.refresh_lex()
@@ -1509,7 +2079,7 @@ struct App(Movable):
 
     def _find_open_bar(mut self, replace: Bool) -> None:
         if not self.has_tab():
-            self.status_msg = "Open a file first"
+            self.status_msg = self._tr("Open a file first")
             self.dirty = True
             return
         self.find_open = True
@@ -1581,7 +2151,7 @@ struct App(Movable):
             host.sci_send(2169, 0, 0)
             self.find_msg = ""
         else:
-            self.find_msg = "No matches"
+            self.find_msg = self._tr("No matches")
         self.dirty = True
 
     def _find_incremental(mut self) -> None:
@@ -1606,7 +2176,7 @@ struct App(Movable):
             host.sci_send(2169, 0, 0)
             self.find_msg = ""
         else:
-            self.find_msg = "No matches"
+            self.find_msg = self._tr("No matches")
         self.dirty = True
 
     def _replace_one(mut self) -> None:
@@ -1626,7 +2196,7 @@ struct App(Movable):
             self.refresh_lex()
             self._update_title()
         else:
-            self.find_msg = "No matches"
+            self.find_msg = self._tr("No matches")
         self.dirty = True
 
     def _replace_all(mut self) -> None:
@@ -1635,7 +2205,7 @@ struct App(Movable):
         var cnt = List[Int32](length=1, fill=0)
         _ = host.sci_replace_all(self.find_text, self.repl_text, self._find_flags(), cnt)
         var n = Int(cnt[0])
-        self.find_msg = "Replaced " + String(n)
+        self.find_msg = self._tr("Replaced ") + String(n)
         if n > 0:
             self.tabs[self.active].dirty = True
             self.refresh_lex()
@@ -1675,24 +2245,247 @@ struct App(Movable):
             self.git_commit_changed = git_commit_files(self.project.root, self.git.commits[self.git_log_sel].hash)
         else:
             self.git_commit_changed = List[GitFile]()
+        self._refresh_git_gutter()
 
-    def _set_project(mut self, root: String) -> None:
-        var r = self._abs_path(root)
-        self.project = Project(r, List[String](), List[TreeRow]())
+    def _pos_from_line_col(self, text: String, line1: Int, col1: Int) -> Int:
+        var target_ln = max(1, line1)
+        var target_col = max(1, col1)
+        var cur_ln = 1
+        var n = text.byte_length()
+        var p = text.unsafe_ptr()
+        var i = 0
+        while i < n and cur_ln < target_ln:
+            if Int(p[i]) == 10:
+                cur_ln += 1
+            i += 1
+        var col = 1
+        while i < n and col < target_col and Int(p[i]) != 10 and Int(p[i]) != 13:
+            i += 1
+            col += 1
+        return i
+
+    def _confirm_save_dirty_tabs(mut self, verb: String) -> Bool:
+        if self.has_tab() and self.sci_visible:
+            self.tabs[self.active].text = scintilla.get_text()
+        for k in range(len(self.tabs)):
+            if self.tabs[k].dirty:
+                var r = host.confirm(
+                    self._tr("Unsaved changes"),
+                    self._tr("Save changes to \"") + self.tabs[k].name + self._tr("\" before ") + verb + "?",
+                )
+                if r < 0:
+                    return False
+                if r == 1:
+                    if self.active != k:
+                        self.activate(k)
+                    if self.tabs[k].untitled or self.tabs[k].path.byte_length() == 0:
+                        if not self.save_as_active():
+                            return False
+                    else:
+                        if not self.save_active():
+                            return False
+        return True
+
+    def _restore_project_workspace(mut self, root: String, open_main_if_empty: Bool = False) -> None:
+        var has_saved_ws = host.fs_exists(workspace_file(root))
+        var ws = load_project_workspace(root)
+        self.project = Project(root, ws.expanded.copy(), List[TreeRow]())
         self.project.refresh()
         self.tree_scroll = 0
-        self.settings.last_project = r
-        recent_add(self.settings, r)
+        self.settings.last_project = root
+        recent_add(self.settings, root)
         save_settings(self.settings)
         self.sidebar_open = True
-        self.status_msg = "Opened " + self.project.name()
-        self.dirty = True
-        self._save_session_state()
         if self.welcome_on:
             self._hide_welcome()
         self._reindex()
         self._refresh_git_now()
-        self.plugins = discover_plugins(r)
+        self._refresh_todos()
+        self.plugins = discover_plugins(root)
+
+        # Restore per-project bookmarks
+        self.bookmarks = List[Bookmark]()
+        for k in range(len(ws.bookmarks)):
+            var rec = ws.bookmarks[k]
+            var p1 = str_find(rec, "|")
+            if p1 > 0:
+                var rest = substr(rec, p1 + 1, rec.byte_length())
+                var p2 = str_find(rest, "|")
+                if p2 > 0:
+                    var bp = substr(rec, 0, p1)
+                    var bl = 1
+                    try:
+                        bl = max(1, Int(str_strip(substr(rest, 0, p2))))
+                    except _:
+                        bl = 1
+                    var pv = substr(rest, p2 + 1, rest.byte_length())
+                    if host.fs_exists(bp):
+                        self.bookmarks.append(Bookmark(bp, bl, pv))
+
+        # Restore per-project open tabs + exact caret/scroll positions
+        var restored_active = ws.active
+        for k in range(len(ws.tabs)):
+            if len(self.tabs) >= 24:
+                break
+            var tidx = self._load_file_tab(ws.tabs[k])
+            if tidx >= 0:
+                var ln = ws.tab_lines[k] if k < len(ws.tab_lines) else 1
+                var cl = ws.tab_cols[k] if k < len(ws.tab_cols) else 1
+                var sc = ws.tab_scrolls[k] if k < len(ws.tab_scrolls) else 0
+                self.tabs[tidx].line = ln
+                self.tabs[tidx].col = cl
+                self.tabs[tidx].pos = self._pos_from_line_col(self.tabs[tidx].text, ln, cl)
+                self.tabs[tidx].top_line = sc
+
+        # Seamless one-time migration from legacy session.cfg if no per-project workspace file exists yet
+        if not has_saved_ws and len(self.tabs) == 0:
+            var sess = load_session()
+            if sess.project.byte_length() > 0 and path_eq(sess.project, root) and len(sess.tabs) > 0:
+                for k in range(len(sess.tabs)):
+                    if len(self.tabs) >= 24:
+                        break
+                    _ = self._load_file_tab(sess.tabs[k])
+                restored_active = sess.active
+
+        if len(self.tabs) > 0:
+            var a = clamp_int(restored_active, 0, len(self.tabs) - 1)
+            self.active = -1
+            self.activate(a)
+        elif open_main_if_empty and not has_saved_ws:
+            var m = join(root, "main.mojo")
+            if host.fs_exists(m):
+                self.open_path(m)
+
+        self._update_title()
+        self._save_session_state()
+        self.status_msg = self._tr("Opened ") + self.project.name()
+        self.dirty = True
+
+    def _switch_project(mut self, root: String, open_main_if_empty: Bool = False) -> Bool:
+        """PyCharm-style project switch: save current workspace, clear old tabs/state, restore target workspace."""
+        var r = self._abs_path(root)
+        if r.byte_length() == 0 or not host.fs_is_dir(r):
+            return False
+        if self.project.root.byte_length() > 0 and path_eq(self.project.root, r):
+            if self.welcome_on:
+                self._hide_welcome()
+            self.project.refresh()
+            self.status_msg = self._tr("Already in ") + self.project.name()
+            self.dirty = True
+            return True
+
+        # 1) Prompt to save any dirty buffers before leaving current project
+        if len(self.tabs) > 0:
+            if not self._confirm_save_dirty_tabs(self._tr("switching projects")):
+                return False
+
+        # 2) Persist outgoing project's workspace (tabs, cursors, tree, bookmarks)
+        if self.project.root.byte_length() > 0:
+            self._save_session_state()
+        clear_recovery()
+
+        # 3) Cleanly tear down all live state belonging to the previous project
+        if self.popup_kind > 0:
+            self.close_popup()
+        if self.sci_visible:
+            host.sci_show(False)
+            self.sci_visible = False
+        if self.split_visible:
+            host.sci_split_show(False)
+            self.split_visible = False
+        if self.minimap_visible:
+            host.sci_minimap_show(False)
+            self.minimap_visible = False
+        self.split_on = False
+        self.want_sci_focus = False
+        self.tabs = List[Tab]()
+        self.active = -1
+        self.tab_scroll = 0
+        self.tab_scroll_ensure = False
+        self.find_open = False
+        self.find_focus = 0
+        self.find_msg = ""
+        self.last_hl_word = ""
+        self.symbols = List[Symbol]()
+        self.outline = List[Symbol]()
+        self.project_files = List[String]()
+        self.index_root = ""
+        self.nav_back = List[NavSpot]()
+        self.nav_fwd = List[NavSpot]()
+        self.git_gutter = List[GutterMark]()
+        self.bookmarks = List[Bookmark]()
+        self.diags = List[Diag]()
+        self.import_diags = List[Diag]()
+        self.todos = List[TodoItem]()
+        self.search_matches = List[Match]()
+        self.search_scroll = 0
+        self.tree_scroll = 0
+        self.struct_scroll = 0
+        self.diag_scroll = 0
+        self.todo_scroll = 0
+        self.git_msg_text = ""
+        self.git_msg_focus = False
+        self.git_diff_text = ""
+        self.git_log_filter = ""
+        self.git_log_filter_focus = False
+        self.git_branch_filter = ""
+        self.git_commit_changed = List[GitFile]()
+        self.git_sel = -1
+        self.git_log_sel = -1
+        self.git_scroll = 0
+        self.git_log_scroll = 0
+        self.git_amend = False
+        self.emit_text = ""
+        self.emit_path = ""
+        self.emit_status = ""
+        if self.term_on:
+            host.term_stop()
+            self.term_on = False
+            self.term_out = ""
+            self.term_input = ""
+        if not self.job_active():
+            self.job.output = ""
+            self.last_exe = ""
+
+        # 4) Load target project + restore its saved workspace
+        self._restore_project_workspace(r, open_main_if_empty)
+        return True
+
+    def _open_project_choice_popup(mut self, target_root: String) -> None:
+        """PyCharm 'Open Project' modal: This Window | New Window | Cancel."""
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.pending_open_project = self._abs_path(target_root)
+        self.popup_kind = POPUP_OPEN_PROJECT
+        self.popup_hot = -1
+        self.popup_w = 456
+        self.popup_h = 176
+        self.popup_x = max(12, (self.w - self.popup_w) // 2)
+        self.popup_y = max(HEADER_H + 24, (self.h - self.popup_h) // 3)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _request_open_project(mut self, root: String, ask_window: Bool = True) -> None:
+        var r = self._abs_path(root)
+        if r.byte_length() == 0 or not host.fs_is_dir(r):
+            host.msgbox(self._tr("Open Project"), self._tr("Folder no longer exists:\n") + root)
+            return
+        if self.project.root.byte_length() > 0 and path_eq(self.project.root, r):
+            if self.welcome_on:
+                self._hide_welcome()
+            self.project.refresh()
+            self.status_msg = self._tr("Already in ") + self.project.name()
+            self.dirty = True
+            return
+        if ask_window and not self.welcome_on and self.project.root.byte_length() > 0:
+            self._open_project_choice_popup(r)
+        else:
+            _ = self._switch_project(r, True)
+
+    def _set_project(mut self, root: String) -> None:
+        _ = self._switch_project(root, False)
 
     def _reindex(mut self) -> None:
         var root = self.project.root
@@ -1710,7 +2503,10 @@ struct App(Movable):
     # ---------------------------------------------------- code intelligence
 
     def _complete_run(mut self, manual: Bool) -> None:
-        if not self.has_tab():
+        if not self._has_language_tools():
+            if manual and self.has_tab():
+                self.status_msg = self._tr("No language tools for this file type")
+                self.dirty = True
             return
         if len(self.symbols) == 0:
             self._reindex()
@@ -1735,7 +2531,7 @@ struct App(Movable):
             if self.popup_kind == POPUP_COMPLETE:
                 self.close_popup()
             elif manual:
-                self.status_msg = "No completions"
+                self.status_msg = self._tr("No completions")
                 self.dirty = True
             return
         # Avoid popping up redundantly when exact single match is already fully typed
@@ -1854,13 +2650,14 @@ struct App(Movable):
         var sym = resolved[1].copy()
         if sym.name.byte_length() == 0 or sym.line <= 0 or not host.fs_exists(sym.path):
             var word = word_at(text, pos)
-            self.status_msg = "Definition not found: " + word
+            self.status_msg = self._tr("Definition not found: ") + word
             self.dirty = True
             return
+        self._push_nav()
         self.open_path(sym.path)
         host.sci_goto(max(0, sym.line - 1), 0)
         host.sci_focus()
-        self.status_msg = "Definition: " + sym.name + " -> " + file_name(sym.path) + ":" + String(sym.line)
+        self.status_msg = self._tr("Definition: ") + sym.name + " -> " + file_name(sym.path) + ":" + String(sym.line)
         self.dirty = True
 
     def _show_hover_at(mut self, pos: Int, screen_x: Int, screen_y: Int, from_mouse: Bool) -> None:
@@ -1882,11 +2679,16 @@ struct App(Movable):
         if sym.name.byte_length() == 0:
             if not from_mouse:
                 var word = word_at(text, pos)
-                self.status_msg = "No documentation for \"" + word + "\""
+                self.status_msg = self._tr("No documentation for \"") + word + "\""
                 self.dirty = True
             return
         self.hover_mod = mod_lbl
         self.hover_sym = sym.copy()
+        self.hover_from_mouse = from_mouse
+        self.hover_in_popup = False
+        self.hover_hide_at_ms = 0
+        self.hover_anchor_x = screen_x
+        self.hover_anchor_y = screen_y
         self.popup_kind = POPUP_HOVER
         var sig_w = max(320, min(580, max(sym.signature.byte_length() * 8 + 96, 420)))
         var doc_len = self.hover_sym.doc.byte_length()
@@ -1915,66 +2717,199 @@ struct App(Movable):
             return
         self._show_hover_at(scintilla.get_pos(), 0, 0, False)
 
+    def _replace_entire_buffer(mut self, new_text: String, status: String) -> None:
+        if not self.has_tab():
+            return
+        if new_text == scintilla.get_text():
+            self.status_msg = self._tr("No changes needed")
+            self.dirty = True
+            return
+        var pos = scintilla.get_pos()
+        var total = scintilla.text_length()
+        scintilla.begin_undo()
+        scintilla.set_sel(0, total)
+        scintilla.replace_sel(new_text)
+        scintilla.end_undo()
+        scintilla.goto_pos(min(pos, new_text.byte_length()))
+        self.tabs[self.active].dirty = True
+        self.tabs[self.active].text = new_text
+        self.refresh_lex()
+        self._apply_diag_marks()
+        self._update_title()
+        self.status_msg = status
+        self.dirty = True
+
+    def _optimize_imports(mut self) -> None:
+        if not self.has_tab():
+            return
+        var cur = scintilla.get_text()
+        var path = self.tabs[self.active].path
+        var is_c = is_c_family_path(path)
+        var opt = optimize_imports_for_file(cur, path)
+        if opt == cur:
+            self.status_msg = self._tr("Includes already optimized") if is_c else self._tr("Imports already optimized")
+            self.dirty = True
+            return
+        var lbl = self._tr("Optimized includes in ") if is_c else self._tr("Optimized imports in ")
+        self._replace_entire_buffer(opt, lbl + self.tabs[self.active].name)
+
+    def _apply_intention(mut self, idx: Int) -> None:
+        if idx < 0 or idx >= len(self.intentions) or not self.has_tab():
+            self.close_popup()
+            return
+        var it = self.intentions[idx].copy()
+        self.close_popup()
+        var text = scintilla.get_text()
+        var caret_line = scintilla.line_from_position(scintilla.get_pos()) + 1
+        if it.kind == INT_FIXIT:
+            if it.diag_idx < 0 or it.diag_idx >= len(self.diags):
+                return
+            var d = self.diags[it.diag_idx].copy()
+            var lines = split_lines(text)
+            if d.fix_line < 1 or d.fix_line > len(lines) or d.fix_end_line < d.fix_line:
+                self.status_msg = self._tr("Quick fix out of range")
+                self.dirty = True
+                return
+            var start = 0
+            for li in range(d.fix_line - 1):
+                start += lines[li].byte_length() + 1
+            start += max(0, d.fix_col - 1)
+            var end = 0
+            for li in range(d.fix_end_line - 1):
+                end += lines[li].byte_length() + 1
+            end += max(0, d.fix_end_col - 1)
+            if end < start:
+                end = start
+            if end > text.byte_length():
+                end = text.byte_length()
+            var out = substr(text, 0, start) + d.fix_text + substr(text, end, text.byte_length())
+            scintilla.begin_undo()
+            scintilla.set_sel(start, end)
+            scintilla.replace_sel(d.fix_text)
+            scintilla.end_undo()
+            scintilla.goto_pos(start + d.fix_text.byte_length())
+            self.tabs[self.active].dirty = True
+            self.tabs[self.active].text = out
+            self.refresh_lex()
+            self.diags = List[Diag]()
+            self._apply_diag_marks()
+            self._update_title()
+            self.status_msg = self._tr("Applied quick fix: ") + d.fix_text
+            self.dirty = True
+        elif it.kind == INT_AUTO_IMPORT:
+            var out = insert_import_line(text, it.payload)
+            self._replace_entire_buffer(out, self._tr("Added: ") + it.payload)
+        elif it.kind == INT_TOGGLE_DEF_FN:
+            var out = toggle_def_fn_line(text, caret_line)
+            self._replace_entire_buffer(out, it.title)
+        elif it.kind == INT_ADD_DOCSTRING:
+            var out = add_docstring_below(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Inserted docstring stub"))
+        elif it.kind == INT_WRAP_TRY:
+            var out = wrap_line_try_except(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Surrounded with try / except"))
+        elif it.kind == INT_OPTIMIZE_IMPORTS or it.kind == INT_C_OPTIMIZE_INCLUDES:
+            self._optimize_imports()
+        elif it.kind == INT_C_AUTO_INCLUDE:
+            var out = insert_c_include(text, it.payload)
+            self._replace_entire_buffer(out, self._tr("Added: ") + it.payload)
+        elif it.kind == INT_C_ADD_PRAGMA_ONCE:
+            var out = add_c_pragma_once(text)
+            self._replace_entire_buffer(out, self._tr("Added #pragma once"))
+        elif it.kind == INT_C_ADD_HEADER_GUARD:
+            var out = add_c_header_guard(text, it.payload)
+            self._replace_entire_buffer(out, self._tr("Add #ifndef guard: ") + it.payload)
+        elif it.kind == INT_C_CONVERT_GUARD:
+            var out = convert_pragma_once_to_guard(text, caret_line, it.payload)
+            self._replace_entire_buffer(out, self._tr("Converted to #ifndef ") + it.payload)
+        elif it.kind == INT_C_WRAP_EXTERN_C:
+            var out = wrap_c_extern_c(text)
+            self._replace_entire_buffer(out, self._tr("Wrapped declarations in extern \"C\""))
+        elif it.kind == INT_C_TOGGLE_INCLUDE_STYLE:
+            var out = toggle_c_include_style(text, caret_line)
+            self._replace_entire_buffer(out, it.title)
+        elif it.kind == INT_C_ADD_DOXYGEN:
+            var out = add_c_doxygen_above(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Inserted Doxygen comment"))
+        elif it.kind == INT_C_USE_NULLPTR:
+            var out = replace_c_null_with_nullptr(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Replaced NULL with nullptr"))
+        elif it.kind == INT_C_INVERT_IF:
+            var out = invert_c_if_line(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Inverted if condition"))
+        elif it.kind == INT_C_GEN_BODY:
+            var out = generate_c_func_body(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Created function body"))
+        elif it.kind == INT_C_SPLIT_DECL:
+            var out = split_c_decl_line(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Split declaration and assignment"))
+        elif it.kind == INT_C_WRAP_TRY:
+            var out = wrap_c_line_try_catch(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Surrounded with try / catch"))
+        elif it.kind == INT_C_WRAP_IF:
+            var out = wrap_c_line_if(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Surrounded with if block"))
+        elif it.kind == INT_C_WRAP_IFDEF:
+            var out = wrap_c_line_ifdef(text, caret_line)
+            self._replace_entire_buffer(out, self._tr("Surrounded with #ifdef"))
+
     def _quick_fix(mut self) -> None:
         if not self.has_tab():
             return
-        var path = self.tabs[self.active].path
-        if path.byte_length() == 0:
-            return
-        var caret_line = scintilla.line_from_position(scintilla.get_pos()) + 1
-        var best = -1
-        for i in range(len(self.diags)):
-            var d = self.diags[i].copy()
-            if not path_eq(d.path, path) or d.fix_text.byte_length() == 0 or d.fix_line <= 0:
-                continue
-            if d.line == caret_line or d.fix_line == caret_line:
-                best = i
-                break
-        if best < 0:
-            self.status_msg = "No quick fix available on line " + String(caret_line)
-            self.dirty = True
-            return
-        var d = self.diags[best].copy()
         var text = scintilla.get_text()
-        var lines = split_lines(text)
-        if d.fix_line < 1 or d.fix_line > len(lines) or d.fix_end_line < d.fix_line:
-            self.status_msg = "Quick fix out of range"
+        var pos = scintilla.get_pos()
+        var caret_line = scintilla.line_from_position(pos) + 1
+        var path = self.tabs[self.active].path
+        var acts = collect_intentions(text, path, pos, caret_line, self.diags)
+        if len(acts) == 0:
+            self.status_msg = self._tr("No context actions available on line ") + String(caret_line)
             self.dirty = True
             return
-        var start = 0
-        for li in range(d.fix_line - 1):
-            start += lines[li].byte_length() + 1
-        start += max(0, d.fix_col - 1)
-        var end = 0
-        for li in range(d.fix_end_line - 1):
-            end += lines[li].byte_length() + 1
-        end += max(0, d.fix_end_col - 1)
-        if end < start:
-            end = start
-        if end > text.byte_length():
-            end = text.byte_length()
-        var out = substr(text, 0, start) + d.fix_text + substr(text, end, text.byte_length())
-        scintilla.begin_undo()
-        scintilla.set_sel(start, end)
-        scintilla.replace_sel(d.fix_text)
-        scintilla.end_undo()
-        scintilla.goto_pos(start + d.fix_text.byte_length())
-        self.tabs[self.active].dirty = True
-        self.tabs[self.active].text = out
-        self.refresh_lex()
-        self.diags = List[Diag]()
-        self._apply_diag_marks()
-        self._update_title()
-        self.status_msg = "Applied quick fix: " + d.fix_text
+        if self.popup_kind > 0:
+            host.popup_hide()
+        # Translate the UI labels once, retaining identifiers and compiler output.
+        if self.settings.russian:
+            for i in range(len(acts)):
+                var title = acts[i].title
+                if acts[i].kind == INT_FIXIT:
+                    acts[i].title = self._tr("Quick Fix: ") + acts[i].payload
+                    continue
+                var prefix = ""
+                if acts[i].kind == INT_AUTO_IMPORT:
+                    prefix = "Import '"
+                elif acts[i].kind == INT_C_AUTO_INCLUDE:
+                    prefix = "Include header for '"
+                elif acts[i].kind == INT_C_TOGGLE_INCLUDE_STYLE:
+                    prefix = "Convert to #include "
+                if prefix.byte_length() > 0 and starts_with(title, prefix):
+                    acts[i].title = self._tr(prefix) + substr(title, prefix.byte_length(), title.byte_length())
+                else:
+                    acts[i].title = self._tr(title)
+                acts[i].subtitle = self._tr(acts[i].subtitle)
+        self.intentions = acts^
+        self.popup_kind = POPUP_INTENTIONS
+        self.popup_hot = 0
+        self.popup_w = 430
+        self.popup_h = 34 + min(len(self.intentions), 8) * 34 + 10
+        var xy = self._caret_popup_pos(self.popup_w, self.popup_h)
+        self.popup_x = xy[0]
+        self.popup_y = xy[1]
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
         self.dirty = True
 
     def _format_document(mut self) -> None:
         if not self.has_tab():
             return
+        if language_name(self.tabs[self.active].path) != "Mojo":
+            self.status_msg = self._tr("Formatting is available for Mojo files")
+            self.dirty = True
+            return
         var text = scintilla.get_text()
         var fmt = format_mojo(text)
         if fmt == text:
-            self.status_msg = "Code already formatted"
+            self.status_msg = self._tr("Code already formatted")
             self.dirty = True
             return
         var pos = scintilla.get_pos()
@@ -1988,7 +2923,7 @@ struct App(Movable):
         self.tabs[self.active].text = fmt
         self.refresh_lex()
         self._update_title()
-        self.status_msg = "Formatted " + self.tabs[self.active].name
+        self.status_msg = self._tr("Formatted ") + self.tabs[self.active].name
         self.dirty = True
 
     def _sig_arg_index(self, text: String, pos: Int) -> Int:
@@ -2076,21 +3011,21 @@ struct App(Movable):
             return
         var word = word_at(scintilla.get_text(), scintilla.get_pos())
         if word.byte_length() == 0:
-            self.status_msg = "No symbol under the caret"
+            self.status_msg = self._tr("No symbol under the caret")
             self.dirty = True
             return
         var root = self._project_root()
         if root.byte_length() == 0:
-            self.status_msg = "Open a folder to find usages"
+            self.status_msg = self._tr("Open a folder to find usages")
             self.dirty = True
             return
         self.search_matches = find_usages(root, word)
         self.search_scroll = 0
         self.search_text = word
         self.search_msg = (
-            String(len(self.search_matches)) + " usage(s) of " + word
+            String(len(self.search_matches)) + self._tr(" usage(s) of ") + word
             if len(self.search_matches) > 0
-            else "No usages for \"" + word + "\""
+            else self._tr("No usages for \"") + word + "\""
         )
         self.panel_open = True
         self.bottom_tab = BOT_SEARCH
@@ -2105,7 +3040,7 @@ struct App(Movable):
             return
         var word = word_at(scintilla.get_text(), scintilla.get_pos())
         if word.byte_length() == 0:
-            self.status_msg = "No symbol under the caret"
+            self.status_msg = self._tr("No symbol under the caret")
             self.dirty = True
             return
         if self.popup_kind > 0:
@@ -2127,7 +3062,7 @@ struct App(Movable):
     def _apply_rename(mut self) -> None:
         var new_word = str_strip(self.rename_text)
         if new_word.byte_length() == 0:
-            self.rename_msg = "Enter a new name"
+            self.rename_msg = self._tr("Enter a new name")
             self.draw_popup()
             return
         if new_word == self.rename_old:
@@ -2135,28 +3070,28 @@ struct App(Movable):
             return
         var root = self._project_root()
         if root.byte_length() == 0:
-            self.rename_msg = "Open a folder to rename"
+            self.rename_msg = self._tr("Open a folder to rename")
             self.draw_popup()
             return
         var preview = count_rename_in_project(root, self.rename_old)
         if preview[0] == 0:
-            self.rename_msg = "No code occurrences of '" + self.rename_old + "' found"
+            self.rename_msg = self._tr("No code occurrences of '") + self.rename_old + self._tr("' found")
             self.draw_popup()
             return
         var ok_ren = host.confirm(
-            "Confirm Rename",
-            "Replace "
+            self._tr("Confirm Rename"),
+            self._tr("Replace ")
             + String(preview[0])
-            + " code occurrence(s) of '"
+            + self._tr(" code occurrence(s) of '")
             + self.rename_old
-            + "' with '"
+            + self._tr("' with '")
             + new_word
-            + "' across "
+            + self._tr("' across ")
             + String(preview[1])
-            + " .mojo file(s)?\n\n(String literals and # comments are skipped.)",
+            + self._tr(" .mojo file(s)?\n\n(String literals and # comments are skipped.)"),
         )
         if ok_ren != 1:
-            self.status_msg = "Rename cancelled"
+            self.status_msg = self._tr("Rename cancelled")
             self.dirty = True
             return
         var n = rename_in_project(root, self.rename_old, new_word)
@@ -2173,7 +3108,7 @@ struct App(Movable):
                     scintilla.goto_pos(min(pos, fresh.byte_length()))
                     self.refresh_lex()
         self._reindex()
-        self.status_msg = "Renamed " + self.rename_old + " -> " + new_word + " (" + String(n) + " occurrence(s))"
+        self.status_msg = self._tr("Renamed ") + self.rename_old + " -> " + new_word + " (" + String(n) + self._tr(" occurrence(s))")
         self.dirty = True
 
     # ---------------------------------------------------- search everywhere
@@ -2184,11 +3119,12 @@ struct App(Movable):
         if len(self.project_files) == 0 and self.project.root.byte_length() > 0:
             self._reindex()
         self.palette_query = ""
+        self.palette_scope = 0
         self._palette_refresh_data()
         self.popup_kind = POPUP_PALETTE
         self.popup_hot = 0
-        self.popup_w = min(580, max(400, self.w - 80))
-        self.popup_h = 412
+        self.popup_w = min(600, max(420, self.w - 80))
+        self.popup_h = 440
         self.popup_x = max(0, (self.w - self.popup_w) // 2)
         self.popup_y = max(HEADER_H + 14, (self.h - self.popup_h) // 3)
         host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
@@ -2205,15 +3141,19 @@ struct App(Movable):
             self.has_tab(),
             self.job_active(),
             12,
+            self.palette_scope,
+            self.settings.russian,
+            self.translations,
         )
-        var ql = self.palette_query.lower()
-        for k in range(len(self.plugins)):
-            var pl = self.plugins[k].copy()
-            if not pl.installed or not pl.enabled or pl.action_label.byte_length() == 0:
-                continue
-            if ql.byte_length() == 0 or str_find(pl.action_label.lower(), ql) >= 0 or str_find(pl.name.lower(), ql) >= 0:
-                if len(items) < 12:
-                    items.append(PaletteItem(0, pl.action_label, "Plugin: " + pl.name, "", A_PLUG_RUN, k, "", 0, 400))
+        if self.palette_scope == 0 or self.palette_scope == 3:
+            var ql = self.palette_query.lower()
+            for k in range(len(self.plugins)):
+                var pl = self.plugins[k].copy()
+                if not pl.installed or not pl.enabled or pl.action_label.byte_length() == 0:
+                    continue
+                if ql.byte_length() == 0 or str_find(pl.action_label.lower(), ql) >= 0 or str_find(pl.name.lower(), ql) >= 0:
+                    if len(items) < 12:
+                        items.append(PaletteItem(0, pl.action_label, self._tr("Plugin: ") + pl.name, "", A_PLUG_RUN, k, "", 0, 400))
         self.palette_items = items^
 
     def _palette_refresh(mut self) -> None:
@@ -2230,8 +3170,10 @@ struct App(Movable):
         if it.kind == 0:
             self._dispatch(it.action, it.arg)
         elif it.kind == 3:
+            self._push_nav()
             self.activate(it.arg)
         elif it.path.byte_length() > 0:
+            self._push_nav()
             self.open_path(it.path)
             if it.line > 0:
                 host.sci_goto_line(it.line)
@@ -2241,7 +3183,7 @@ struct App(Movable):
 
     def _start_emit(mut self, is_asm: Bool) -> None:
         if self.job_active():
-            self.status_msg = "Wait for current task to finish (F9 to stop)"
+            self.status_msg = self._tr("Wait for current task to finish (F9 to stop)")
             self.dirty = True
             return
         if not self._check_sdk():
@@ -2254,11 +3196,11 @@ struct App(Movable):
         var out_ext = ".s" if is_asm else ".ll"
         var out_path = join(tmp, "mojojo_emit_" + stem(file_name(path)) + out_ext)
         self.emit_path = out_path
-        self.emit_status = "Compiling " + ("Assembly" if is_asm else "LLVM IR") + "..."
+        self.emit_status = self._tr("Compiling ") + (self._tr("Assembly") if is_asm else "LLVM IR") + "..."
         self.emit_scroll = 0
         var cmd = emit_command(self.sdk.mojo_cmd, path, out_path, is_asm)
         var cwd = self.project.root if self.project.root.byte_length() > 0 else dir_name(path)
-        self.job = start_job(JOB_EMIT, "Emit " + ("ASM" if is_asm else "LLVM IR"), cmd, cwd)
+        self.job = start_job(JOB_EMIT, self._tr("Emit ") + ("ASM" if is_asm else "LLVM IR"), cmd, cwd)
         self.panel_open = True
         self.bottom_tab = BOT_EMIT
         self.settings.panel_open = True
@@ -2273,7 +3215,7 @@ struct App(Movable):
 
     def _create_project(mut self, template: Int) -> None:
         var buf = List[Byte](length=4096, fill=0)
-        var parent = host.dialog_pick_folder("Choose a parent folder for the new project", self.settings.last_project, buf)
+        var parent = host.dialog_pick_folder(self._tr("Choose a parent folder for the new project"), self.settings.last_project, buf)
         if parent.byte_length() == 0:
             return
         var name = "hello-mojo"
@@ -2283,7 +3225,7 @@ struct App(Movable):
             name = "pkg-mojo"
         var root = join(parent, name)
         if not host.fs_mkdirs(root):
-            host.msgbox("New project", "Could not create:\n" + root)
+            host.msgbox(self._tr("New project"), self._tr("Could not create:\n") + root)
             return
         var main_src = String()
         if template == 0:
@@ -2310,19 +3252,10 @@ struct App(Movable):
         _ = host.fs_write(join(root, "main.mojo"), main_src)
         self._set_project(root)
         self.open_path(join(root, "main.mojo"))
-        self.status_msg = "Created project " + name
+        self.status_msg = self._tr("Created project ") + name
 
-    def _open_recent(mut self, path: String) -> None:
-        if not host.fs_is_dir(path):
-            host.msgbox("Recent project", "Folder no longer exists:\n" + path)
-            return
-        self._set_project(path)
-        if len(self.tabs) == 0:
-            var m = join(path, "main.mojo")
-            if host.fs_exists(m):
-                self.open_path(m)
-            else:
-                self.new_untitled()
+    def _open_recent(mut self, path: String, ask_window: Bool = True) -> None:
+        self._request_open_project(path, ask_window)
 
     def _remove_recent(mut self, idx: Int) -> None:
         var rec = recent_list(self.settings)
@@ -2364,11 +3297,11 @@ struct App(Movable):
     def _apply_clone(mut self) -> None:
         var url = str_strip(self.clone_text)
         if url.byte_length() == 0:
-            self.clone_msg = "Enter a repository URL"
+            self.clone_msg = self._tr("Enter a repository URL")
             self.draw_popup()
             return
         if self.job_active():
-            self.clone_msg = "A process is already running"
+            self.clone_msg = self._tr("A process is already running")
             self.draw_popup()
             return
         var tail = url
@@ -2387,20 +3320,20 @@ struct App(Movable):
             base = host.fs_config_dir()
         var target = join(base, tail)
         if host.fs_exists(target):
-            self.clone_msg = "Folder already exists: " + target
+            self.clone_msg = self._tr("Folder already exists: ") + target
             self.draw_popup()
             return
         var gexe = git_exe_path()
         if gexe.byte_length() == 0:
-            self.clone_msg = "git.exe not found in PATH"
+            self.clone_msg = self._tr("git.exe not found in PATH")
             self.draw_popup()
             return
         self.clone_target = target
         self.clone_busy = True
-        self.clone_msg = "Cloning into " + target + "..."
+        self.clone_msg = self._tr("Cloning into ") + target + "..."
         self.job = start_job_direct(
             JOB_CLONE,
-            "Cloning " + tail,
+            self._tr("Cloning ") + tail,
             gexe,
             "clone -- " + win_quote_arg(url) + " " + win_quote_arg(target),
             base,
@@ -2428,7 +3361,7 @@ struct App(Movable):
             return
         var pl = self.plugins[idx].copy()
         if not pl.installed or not pl.enabled:
-            self.status_msg = "Plugin disabled: " + pl.name
+            self.status_msg = self._tr("Plugin disabled: ") + pl.name
             self.dirty = True
             return
         if pl.kind == "snippet":
@@ -2442,7 +3375,7 @@ struct App(Movable):
             self.refresh_lex()
             self._update_title()
             host.sci_focus()
-            self.status_msg = "Plugin [" + pl.name + "]: inserted snippet"
+            self.status_msg = self._tr("Plugin [") + pl.name + self._tr("]: inserted snippet")
             self.dirty = True
         elif pl.kind == "theme":
             var hx = str_strip(pl.action_cmd)
@@ -2453,11 +3386,11 @@ struct App(Movable):
                 self.edit_accent = hx
                 self._apply_theme()
                 save_settings(self.settings)
-                self.status_msg = "Plugin [" + pl.name + "]: applied accent #" + hx
+                self.status_msg = self._tr("Plugin [") + pl.name + self._tr("]: applied accent #") + hx
                 self.dirty = True
         else:
             if self.job_active():
-                self.status_msg = "Wait for running process (F9 to stop)"
+                self.status_msg = self._tr("Wait for running process (F9 to stop)")
                 self.dirty = True
                 return
             var cmd = decode_plugin_escapes(pl.action_cmd)
@@ -2465,21 +3398,21 @@ struct App(Movable):
                 return
             if pl.from_project:
                 var trust = host.confirm(
-                    "Untrusted Project Plugin",
-                    "This plugin comes from the project folder (.mojojo/plugins) and wants to run:\n\n"
+                    self._tr("Untrusted Project Plugin"),
+                    self._tr("This plugin comes from the project folder (.mojojo/plugins) and wants to run:\n\n")
                     + cmd
-                    + "\n\nDo you trust this project and want to execute this command?",
+                    + self._tr("\n\nDo you trust this project and want to execute this command?"),
                 )
                 if trust != 1:
-                    self.status_msg = "Cancelled project plugin: " + pl.name
+                    self.status_msg = self._tr("Cancelled project plugin: ") + pl.name
                     self.dirty = True
                     return
             var cwd = self.project.root if self.project.root.byte_length() > 0 else host.fs_config_dir()
-            self.job = start_job(JOB_RUN_EXE, "Plugin: " + pl.name, "chcp 65001>nul & " + cmd, cwd)
+            self.job = start_job(JOB_RUN_EXE, self._tr("Plugin: ") + pl.name, "chcp 65001>nul & " + cmd, cwd)
             self._show_run_panel()
             self.animating = self.job_active()
             host.set_animating(self.animating)
-            self.status_msg = "Plugin [" + pl.name + "] running..."
+            self.status_msg = self._tr("Plugin [") + pl.name + self._tr("] running...")
             self.dirty = True
             if self.job.done:
                 self._on_job_finished()
@@ -2494,18 +3427,18 @@ struct App(Movable):
         var bin_kind = host.fs_is_binary(full)
         if bin_kind == 2:
             host.msgbox(
-                "Unsupported file encoding",
-                "Cannot open UTF-16 encoded file:\n"
+                self._tr("Unsupported file encoding"),
+                self._tr("Cannot open UTF-16 encoded file:\n")
                 + full
-                + "\n\nConvert the file to UTF-8 first to avoid truncation or data loss.",
+                + self._tr("\n\nConvert the file to UTF-8 first to avoid truncation or data loss."),
             )
             return -1
         if bin_kind == 1:
             host.msgbox(
-                "Binary file detected",
-                "Cannot open file containing NUL bytes:\n"
+                self._tr("Binary file detected"),
+                self._tr("Cannot open file containing NUL bytes:\n")
                 + full
-                + "\n\nOpening binary files in the text editor is blocked to protect the file.",
+                + self._tr("\n\nOpening binary files in the text editor is blocked to protect the file."),
             )
             return -1
         var text = strip_bom(host.fs_read(full))
@@ -2515,7 +3448,7 @@ struct App(Movable):
     def open_path(mut self, path: String) -> None:
         var idx = self._load_file_tab(path)
         if idx < 0:
-            self.status_msg = "Cannot open " + path
+            self.status_msg = self._tr("Cannot open ") + path
             self.dirty = True
             return
         self.activate(idx)
@@ -2542,11 +3475,14 @@ struct App(Movable):
         if self.has_tab():
             self._deactivate_active()
         self.active = idx
+        self.tab_scroll_ensure = True
         var txt = self.tabs[idx].text
         scintilla.set_text(txt)
         scintilla.set_eol_mode(self.tabs[idx].eol)
         self.refresh_lex()
         self._apply_diag_marks()
+        self._refresh_git_gutter()
+        self._apply_bookmark_markers()
         var pos = clamp_int(self.tabs[idx].pos, 0, txt.byte_length())
         scintilla.goto_pos(pos)
         scintilla.set_top_line(self.tabs[idx].top_line)
@@ -2570,7 +3506,7 @@ struct App(Movable):
         var name = "untitled-" + String(n) + ".mojo"
         self.tabs.append(Tab("", name, "", False, 1, 1, 0, 0, True, 0, 0))
         self.activate(len(self.tabs) - 1)
-        self.status_msg = "New file " + name
+        self.status_msg = self._tr("New file ") + name
         if self.welcome_on:
             self._hide_welcome()
         self.dirty = True
@@ -2585,22 +3521,22 @@ struct App(Movable):
         var disk_mt = host.fs_mtime(path)
         if disk_mt != 0 and self.tabs[idx].mtime != 0 and disk_mt != self.tabs[idx].mtime:
             var cr = host.confirm(
-                "File changed on disk",
+                self._tr("File changed on disk"),
                 "\""
                 + self.tabs[idx].name
-                + "\" was modified outside moJoJo.\n\n"
-                + "Yes = Overwrite disk file with your changes\n"
-                + "No = Reload from disk (discarding unsaved changes)\n"
-                + "Cancel = Abort save",
+                + self._tr("\" was modified outside moJoJo.\n\n")
+                + self._tr("Yes = Overwrite disk file with your changes\n")
+                + self._tr("No = Reload from disk (discarding unsaved changes)\n")
+                + self._tr("Cancel = Abort save"),
             )
             if cr < 0:
-                self.status_msg = "Save cancelled"
+                self.status_msg = self._tr("Save cancelled")
                 self.dirty = True
                 return False
             if cr == 0:
                 var bin_kind = host.fs_is_binary(path)
                 if bin_kind != 0:
-                    host.msgbox("Cannot reload", "File on disk is now binary or UTF-16:\n" + path)
+                    host.msgbox(self._tr("Cannot reload"), self._tr("File on disk is now binary or UTF-16:\n") + path)
                     return False
                 var fresh = strip_bom(host.fs_read(path))
                 self.tabs[idx].text = fresh
@@ -2609,24 +3545,27 @@ struct App(Movable):
                 scintilla.set_text(fresh)
                 self.refresh_lex()
                 self._update_title()
-                self.status_msg = "Reloaded " + self.tabs[idx].name + " from disk"
+                self.status_msg = self._tr("Reloaded ") + self.tabs[idx].name + self._tr(" from disk")
                 self.dirty = True
                 return False
         var text = scintilla.get_text()
         self.tabs[idx].eol = scintilla.get_eol_mode()
         if host.fs_write(self.tabs[idx].path, text):
+            scintilla.mark_saved()
             self.tabs[idx].mtime = host.fs_mtime(self.tabs[idx].path)
             self.tabs[idx].text = text
             self.tabs[idx].dirty = False
-            self.status_msg = "Saved " + self.tabs[idx].name
+            self.status_msg = self._tr("Saved ") + self.tabs[idx].name
             self._update_title()
             self._save_session_state()
             self._reindex()
             self._apply_diag_marks()
+            self._refresh_git_now()
+            self._refresh_todos()
             self.dirty = True
             return True
-        host.msgbox("Save failed", "Could not write:\n" + self.tabs[idx].path)
-        self.status_msg = "Save failed"
+        host.msgbox(self._tr("Save failed"), self._tr("Could not write:\n") + self.tabs[idx].path)
+        self.status_msg = self._tr("Save failed")
         self.dirty = True
         return False
 
@@ -2638,15 +3577,16 @@ struct App(Movable):
         if init_dir.byte_length() == 0 and self.tabs[idx].path.byte_length() > 0:
             init_dir = dir_name(self.tabs[idx].path)
         var buf = List[Byte](length=4096, fill=0)
-        var p = host.dialog_save_file("Save As", init_dir, self.tabs[idx].name, buf)
+        var p = host.dialog_save_file(self._tr("Save As"), init_dir, self.tabs[idx].name, buf)
         if p.byte_length() == 0:
             return False
         if str_find(file_name(p), ".") < 0:
             p += ".mojo"
         var text = scintilla.get_text()
         if not host.fs_write(p, text):
-            host.msgbox("Save failed", "Could not write:\n" + p)
+            host.msgbox(self._tr("Save failed"), self._tr("Could not write:\n") + p)
             return False
+        scintilla.mark_saved()
         self.tabs[idx].path = p
         self.tabs[idx].name = file_name(p)
         self.tabs[idx].text = text
@@ -2654,11 +3594,14 @@ struct App(Movable):
         self.tabs[idx].untitled = False
         self.tabs[idx].eol = scintilla.get_eol_mode()
         self.tabs[idx].mtime = host.fs_mtime(p)
-        self.status_msg = "Saved " + self.tabs[idx].name
+        self.refresh_lex()
+        self.status_msg = self._tr("Saved ") + self.tabs[idx].name
         if self.project.root.byte_length() > 0:
             self.project.refresh()
         self._reindex()
         self._apply_diag_marks()
+        self._refresh_git_now()
+        self._refresh_todos()
         self._update_title()
         self._save_session_state()
         self.dirty = True
@@ -2669,27 +3612,23 @@ struct App(Movable):
         if init_dir.byte_length() == 0 and self.has_tab() and self.tabs[self.active].path.byte_length() > 0:
             init_dir = dir_name(self.tabs[self.active].path)
         var buf = List[Byte](length=4096, fill=0)
-        var p = host.dialog_open_file("Open File", init_dir, buf)
+        var p = host.dialog_open_file(self._tr("Open File"), init_dir, buf)
         if p.byte_length() > 0:
             self.open_path(p)
 
-    def open_folder_dialog(mut self) -> None:
+    def open_folder_dialog(mut self, ask_window: Bool = True) -> None:
         var buf = List[Byte](length=4096, fill=0)
-        var p = host.dialog_pick_folder("Open Project Folder", self.project.root, buf)
+        var p = host.dialog_pick_folder(self._tr("Open Project Folder"), self.project.root, buf)
         if p.byte_length() > 0:
-            self._set_project(p)
-            if len(self.tabs) == 0:
-                var m = join(p, "main.mojo")
-                if host.fs_exists(m):
-                    self.open_path(m)
+            self._request_open_project(p, ask_window)
 
     def close_tab(mut self, idx: Int) -> None:
         if idx < 0 or idx >= len(self.tabs):
             return
         if self.tabs[idx].dirty:
             var r = host.confirm(
-                "Unsaved changes",
-                "Save changes to \"" + self.tabs[idx].name + "\" before closing?",
+                self._tr("Unsaved changes"),
+                self._tr("Save changes to \"") + self.tabs[idx].name + self._tr("\" before closing?"),
             )
             if r < 0:
                 return
@@ -2730,7 +3669,8 @@ struct App(Movable):
             self.want_sci_focus = False
             self._update_title()
             self._save_session_state()
-            self._show_welcome()
+            if self.project.root.byte_length() == 0:
+                self._show_welcome()
             self.dirty = True
             return
         var na = idx
@@ -2786,7 +3726,7 @@ struct App(Movable):
         if restored > 0:
             self.active = -1
             self.activate(0)
-            self.status_msg = "Recovered " + String(restored) + " unsaved buffer(s)"
+            self.status_msg = self._tr("Recovered ") + String(restored) + self._tr(" unsaved buffer(s)")
             self.dirty = True
 
     def _restore_session(mut self) -> None:
@@ -2795,11 +3735,8 @@ struct App(Movable):
         if not host.fs_is_dir(root):
             root = self.settings.last_project
         if host.fs_is_dir(root):
-            self.project = Project(root, List[String](), List[TreeRow]())
-            self.project.refresh()
-            self.settings.last_project = root
-            self._reindex()
-            self._refresh_git_now()
+            self._restore_project_workspace(root, False)
+            return
         for k in range(len(sess.tabs)):
             if len(self.tabs) >= 24:
                 break
@@ -2808,8 +3745,20 @@ struct App(Movable):
             var a = clamp_int(sess.active, 0, len(self.tabs) - 1)
             self.active = -1
             self.activate(a)
+        self._update_title()
 
-    def _open_cli(mut self) -> None:
+    def _has_cli_targets(self) -> Bool:
+        var n = host.arg_count()
+        var buf = List[Byte](length=2048, fill=0)
+        for i in range(1, n):
+            var a = host.arg(i, buf)
+            if a.byte_length() == 0 or a.startswith("--"):
+                continue
+            if host.fs_is_dir(a) or host.fs_exists(a):
+                return True
+        return False
+
+    def _open_cli(mut self) -> Bool:
         var n = host.arg_count()
         var buf = List[Byte](length=2048, fill=0)
         var opened = 0
@@ -2818,13 +3767,15 @@ struct App(Movable):
             if a.byte_length() == 0 or a.startswith("--"):
                 continue
             if host.fs_is_dir(a):
-                self._set_project(a)
+                _ = self._switch_project(a, True)
                 opened += 1
             elif host.fs_exists(a):
                 self.open_path(a)
                 opened += 1
         if opened > 0:
             self.dirty = True
+            return True
+        return False
 
     # ------------------------------------------------------------------ jobs
 
@@ -2836,28 +3787,28 @@ struct App(Movable):
                 self.last_exe = self.pending_exe
                 var copied = copy_runtime_dlls(self.sdk.native_dir, dir_name(self.last_exe))
                 self.job.output += (
-                    "\n[moJoJo] Build succeeded -> " + self.last_exe
-                    + " (runtime DLLs copied: " + String(copied) + ")\n"
+                    self._tr("\n[moJoJo] Build succeeded -> ") + self.last_exe
+                    + self._tr(" (runtime DLLs copied: ") + String(copied) + ")\n"
                 )
-                self.status_msg = "Build succeeded: " + file_name(self.last_exe)
+                self.status_msg = self._tr("Build succeeded: ") + file_name(self.last_exe)
             else:
-                self.job.output += "\n[moJoJo] Build failed (exit code " + String(code) + ")\n"
-                self.status_msg = "Build failed"
+                self.job.output += self._tr("\n[moJoJo] Build failed (exit code ") + String(code) + ")\n"
+                self.status_msg = self._tr("Build failed")
             self.diags = parse_diagnostics(self.job.output, self.job.cwd)
             self._apply_diag_marks()
             self.output_stick = True
         elif kind == JOB_RUN_FILE:
-            self.job.output += "\n[moJoJo] Process exited with code " + String(code) + "\n"
+            self.job.output += self._tr("\n[moJoJo] Process exited with code ") + String(code) + "\n"
             self.diags = parse_diagnostics(self.job.output, self.job.cwd)
             self._apply_diag_marks()
             var errs = count_errors(self.diags)
             self.status_msg = (
-                "Run failed with " + String(errs) + " error(s)" if errs > 0 else "Process exited (" + String(code) + ")"
+                self._tr("Run failed with ") + String(errs) + self._tr(" error(s)") if errs > 0 else self._tr("Process exited (") + String(code) + ")"
             )
             self.output_stick = True
         elif kind == JOB_RUN_EXE:
-            self.job.output += "\n[moJoJo] Built executable exited with code " + String(code) + "\n"
-            self.status_msg = "Built executable exited (" + String(code) + ")"
+            self.job.output += self._tr("\n[moJoJo] Built executable exited with code ") + String(code) + "\n"
+            self.status_msg = self._tr("Built executable exited (") + String(code) + ")"
             self.output_stick = True
         elif kind == JOB_CLONE:
             self.clone_busy = False
@@ -2865,43 +3816,43 @@ struct App(Movable):
                 var target = self.clone_target
                 self.close_popup()
                 self._set_project(target)
-                self.status_msg = "Cloned " + file_name(target)
+                self.status_msg = self._tr("Cloned ") + file_name(target)
             else:
-                self.clone_msg = "git clone failed (exit code " + String(code) + ")"
-                self.status_msg = "Clone failed"
+                self.clone_msg = self._tr("git clone failed (exit code ") + String(code) + ")"
+                self.status_msg = self._tr("Clone failed")
                 if self.popup_kind == POPUP_CLONE:
                     self.draw_popup()
         elif kind == JOB_EMIT:
             if code == 0 and host.fs_exists(self.emit_path):
                 self.emit_text = host.fs_read(self.emit_path)
-                self.emit_status = ("Assembly" if self.emit_is_asm else "LLVM IR") + " ready — " + String(len(split_lines(self.emit_text))) + " lines"
+                self.emit_status = (self._tr("Assembly") if self.emit_is_asm else "LLVM IR") + self._tr(" ready — ") + String(len(split_lines(self.emit_text))) + self._tr(" lines")
                 self.status_msg = self.emit_status
             else:
                 self.emit_text = strip_ansi(self.job.output)
-                self.emit_status = "Emit failed (exit code " + String(code) + ")"
+                self.emit_status = self._tr("Emit failed (exit code ") + String(code) + ")"
                 self.status_msg = self.emit_status
         elif kind == JOB_INSTALL_SDK:
             self.sdk = detect_sdk(self.settings.sdk_path)
             if code == 0 and self.sdk.found:
                 self.edit_sdk = self.sdk.mojo_cmd
-                self.job.output += "\n[moJoJo] Mojo SDK installed and detected: " + self.sdk.mojo_cmd + "\n"
-                self.status_msg = "Mojo SDK installed and ready!"
+                self.job.output += self._tr("\n[moJoJo] Mojo SDK installed and detected: ") + self.sdk.mojo_cmd + "\n"
+                self.status_msg = self._tr("Mojo SDK installed and ready!")
             elif code == 0:
-                self.job.output += "\n[moJoJo] Installer finished. Click Auto-detect in Settings if needed.\n"
-                self.status_msg = "Mojo installer finished"
+                self.job.output += self._tr("\n[moJoJo] Installer finished. Click Auto-detect in Settings if needed.\n")
+                self.status_msg = self._tr("Mojo installer finished")
             else:
-                self.job.output += "\n[moJoJo] Mojo installer exited with code " + String(code) + "\n"
-                self.status_msg = "Mojo SDK install needs attention (see Run panel)"
+                self.job.output += self._tr("\n[moJoJo] Mojo installer exited with code ") + String(code) + "\n"
+                self.status_msg = self._tr("Mojo SDK install needs attention (see Run panel)")
             self.output_stick = True
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
         elif kind == JOB_GIT_OP:
             if code == 0:
-                self.job.output += "\n[moJoJo] " + self.job.label + " succeeded.\n"
-                self.status_msg = self.job.label + " succeeded"
+                self.job.output += "\n[moJoJo] " + self.job.label + self._tr(" succeeded.\n")
+                self.status_msg = self.job.label + self._tr(" succeeded")
             else:
-                self.job.output += "\n[moJoJo] " + self.job.label + " failed (exit code " + String(code) + ")\n"
-                self.status_msg = self.job.label + " failed (see Run panel)"
+                self.job.output += "\n[moJoJo] " + self.job.label + self._tr(" failed (exit code ") + String(code) + ")\n"
+                self.status_msg = self.job.label + self._tr(" failed (see Run panel)")
             self.output_stick = True
             self._refresh_git_now()
         self.animating = False
@@ -2910,17 +3861,17 @@ struct App(Movable):
 
     def _stop_job(mut self) -> None:
         if not self.job_active():
-            self.status_msg = "Nothing is running"
+            self.status_msg = self._tr("Nothing is running")
             self.dirty = True
             return
         kill_job(self.job)
-        self.job.output += "\n[moJoJo] Stopped by user\n"
-        self.status_msg = "Stopped"
+        self.job.output += self._tr("\n[moJoJo] Stopped by user\n")
+        self.status_msg = self._tr("Stopped")
         self.dirty = True
 
     def _ensure_saved(mut self) -> Bool:
         if not self.has_tab():
-            self.status_msg = "Open a file first"
+            self.status_msg = self._tr("Open a file first")
             self.panel_open = True
             self.bottom_tab = BOT_RUN
             self.dirty = True
@@ -2935,16 +3886,16 @@ struct App(Movable):
 
     def _start_git_op(mut self, label: String, args: String) -> None:
         if self.project.root.byte_length() == 0:
-            self.status_msg = "No project open"
+            self.status_msg = self._tr("No project open")
             self.dirty = True
             return
         if self.job_active():
-            self.status_msg = "A process is already running (F9 to stop)"
+            self.status_msg = self._tr("A process is already running (F9 to stop)")
             self.dirty = True
             return
         var gexe = git_exe_path()
         if gexe.byte_length() == 0:
-            self.status_msg = "git.exe not found in PATH"
+            self.status_msg = self._tr("git.exe not found in PATH")
             self.dirty = True
             return
         var cwd = self.git.repo_root if self.git.repo_root.byte_length() > 0 else self.project.root
@@ -2959,7 +3910,7 @@ struct App(Movable):
 
     def _start_install_mojo(mut self) -> None:
         if self.job_active():
-            self.status_msg = "A process is already running (F9 to stop)"
+            self.status_msg = self._tr("A process is already running (F9 to stop)")
             self.dirty = True
             return
         if self.popup_kind > 0:
@@ -2981,11 +3932,11 @@ struct App(Movable):
         elif host.fs_exists(s4):
             script = s4
         var cwd = self.project.root if self.project.root.byte_length() > 0 else host.fs_config_dir()
-        self.job = start_job(JOB_INSTALL_SDK, "Installing Mojo SDK", install_sdk_command(script), cwd)
+        self.job = start_job(JOB_INSTALL_SDK, self._tr("Installing Mojo SDK"), install_sdk_command(script), cwd)
         self._show_run_panel()
         self.animating = self.job_active()
         host.set_animating(self.animating)
-        self.status_msg = "Installing Mojo SDK... (see Run panel)"
+        self.status_msg = self._tr("Installing Mojo SDK... (see Run panel)")
         self.dirty = True
         if self.job.done:
             self._on_job_finished()
@@ -2993,10 +3944,10 @@ struct App(Movable):
     def _check_sdk(mut self) -> Bool:
         if self.sdk.found and self.sdk.mojo_cmd.byte_length() > 0:
             return True
-        self.status_msg = "Mojo SDK not found"
+        self.status_msg = self._tr("Mojo SDK not found")
         var r = host.confirm(
-            "Mojo SDK not found",
-            "Mojo was not found on this PC.\n\nYes = Install Mojo SDK automatically now\nNo = Configure existing SDK path in Settings\nCancel = Dismiss",
+            self._tr("Mojo SDK not found"),
+            self._tr("Mojo was not found on this PC.\n\nYes = Install Mojo SDK automatically now\nNo = Configure existing SDK path in Settings\nCancel = Dismiss"),
         )
         if r == 1:
             self._start_install_mojo()
@@ -3013,7 +3964,7 @@ struct App(Movable):
 
     def run_current(mut self) -> None:
         if self.job_active():
-            self.status_msg = "A process is already running (F9 to stop)"
+            self.status_msg = self._tr("A process is already running (F9 to stop)")
             self.dirty = True
             return
         if not self._check_sdk() or not self._ensure_saved():
@@ -3022,20 +3973,20 @@ struct App(Movable):
         var cwd = self.project.root if self.project.root.byte_length() > 0 else dir_name(path)
         if cwd.byte_length() == 0:
             cwd = host.fs_config_dir()
-        self.job = start_job(JOB_RUN_FILE, "Running " + file_name(path), run_file_command(self.sdk.mojo_cmd, path), cwd)
+        self.job = start_job(JOB_RUN_FILE, self._tr("Running ") + file_name(path), run_file_command(self.sdk.mojo_cmd, path), cwd)
         self.diags = List[Diag]()
         self._apply_diag_marks()
         self._show_run_panel()
         self.animating = self.job_active()
         host.set_animating(self.animating)
-        self.status_msg = "Running " + file_name(path)
+        self.status_msg = self._tr("Running ") + file_name(path)
         self.dirty = True
         if self.job.done:
             self._on_job_finished()
 
     def build_current(mut self) -> None:
         if self.job_active():
-            self.status_msg = "A process is already running (F9 to stop)"
+            self.status_msg = self._tr("A process is already running (F9 to stop)")
             self.dirty = True
             return
         if not self._check_sdk() or not self._ensure_saved():
@@ -3049,33 +4000,33 @@ struct App(Movable):
         if cwd.byte_length() == 0:
             cwd = out_dir
         self.pending_exe = exe
-        self.job = start_job(JOB_BUILD, "Building " + file_name(path), build_command(self.sdk.mojo_cmd, path, exe, release), cwd)
+        self.job = start_job(JOB_BUILD, self._tr("Building ") + file_name(path), build_command(self.sdk.mojo_cmd, path, exe, release), cwd)
         self.diags = List[Diag]()
         self._apply_diag_marks()
         self._show_run_panel()
         self.animating = self.job_active()
         host.set_animating(self.animating)
-        self.status_msg = "Building " + file_name(path) + " (" + config_label(self.settings.config) + ")"
+        self.status_msg = self._tr("Building ") + file_name(path) + " (" + config_label(self.settings.config) + ")"
         self.dirty = True
         if self.job.done:
             self._on_job_finished()
 
     def run_built(mut self) -> None:
         if self.job_active():
-            self.status_msg = "A process is already running (F9 to stop)"
+            self.status_msg = self._tr("A process is already running (F9 to stop)")
             self.dirty = True
             return
         var exe = self.last_exe
         if exe.byte_length() == 0 or not host.fs_exists(exe):
-            self.status_msg = "No built executable yet — press Ctrl+B first"
+            self.status_msg = self._tr("No built executable yet — press Ctrl+B first")
             self.dirty = True
             return
         var cwd = self.project.root if self.project.root.byte_length() > 0 else dir_name(exe)
-        self.job = start_job(JOB_RUN_EXE, "Run " + file_name(exe), "chcp 65001>nul & " + quote(exe), cwd)
+        self.job = start_job(JOB_RUN_EXE, self._tr("Run ") + file_name(exe), "chcp 65001>nul & " + quote(exe), cwd)
         self._show_run_panel()
         self.animating = self.job_active()
         host.set_animating(self.animating)
-        self.status_msg = "Running " + file_name(exe)
+        self.status_msg = self._tr("Running ") + file_name(exe)
         self.dirty = True
         if self.job.done:
             self._on_job_finished()
@@ -3140,7 +4091,7 @@ struct App(Movable):
             self.sdk = detect_sdk(self.settings.sdk_path)
             self.reconfigure_editor()
             save_settings(self.settings)
-            self.status_msg = "Settings saved"
+            self.status_msg = self._tr("Settings saved")
             self.dirty = True
 
     def close_popup(mut self) -> None:
@@ -3150,6 +4101,10 @@ struct App(Movable):
         self.popup_kind = 0
         self.popup_hot = -1
         self.menu_which = -1
+        self.pending_open_project = ""
+        self.hover_from_mouse = False
+        self.hover_in_popup = False
+        self.hover_hide_at_ms = 0
         self.popup_items = List[PopupItem]()
         self.popup_hits = List[Hit]()
         if not self.welcome_on and self.sci_visible:
@@ -3164,163 +4119,202 @@ struct App(Movable):
         var items = List[PopupItem]()
         var ed = self.has_tab()
         if which == 0:  # File
-            items.append(menu_item("New File", "Ctrl+N", A_NEW))
-            items.append(menu_item("Open File...", "Ctrl+O", A_OPEN_FILE))
-            items.append(menu_item("Open Folder...", "", A_OPEN_FOLDER))
-            items.append(menu_item("Clone Repository...", "", A_START_CLONE))
+            items.append(menu_item(self._tr("New File"), "Ctrl+N", A_NEW))
+            items.append(menu_item(self._tr("Open File..."), "Ctrl+O", A_OPEN_FILE))
+            items.append(menu_item(self._tr("Open Folder..."), "", A_OPEN_FOLDER))
+            items.append(menu_item(self._tr("Clone Repository..."), "", A_START_CLONE))
             items.append(menu_sep())
-            items.append(PopupItem("Save All / Active", "Ctrl+S", A_SAVE, 0, ed, 0))
-            items.append(PopupItem("Save As...", "Ctrl+Shift+S", A_SAVE_AS, 0, ed, 0))
-            items.append(PopupItem("Reload from Disk", "", A_RELOAD_DISK, 0, ed, 0))
+            items.append(PopupItem(self._tr("Save All / Active"), "Ctrl+S", A_SAVE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Save As..."), "Ctrl+Shift+S", A_SAVE_AS, 0, ed, 0))
+            items.append(PopupItem(self._tr("Reload from Disk"), "", A_RELOAD_DISK, 0, ed, 0))
             items.append(menu_sep())
-            items.append(menu_item("Settings...", "Ctrl+Alt+S", A_SETTINGS))
-            items.append(menu_item("Plugins...", "", A_OPEN_PLUGINS))
+            items.append(menu_item(self._tr("Settings..."), "Ctrl+Alt+S", A_SETTINGS))
+            items.append(menu_item(self._tr("Plugins..."), "", A_OPEN_PLUGINS))
             items.append(menu_sep())
-            items.append(PopupItem("Close Tab", "Ctrl+W", A_CLOSE_TAB, 0, ed, 0))
-            items.append(menu_item("Close Project (Welcome)", "", A_RETURN_WELCOME))
+            items.append(PopupItem(self._tr("Close Tab"), "Ctrl+W", A_CLOSE_TAB, 0, ed, 0))
+            items.append(menu_item(self._tr("Close Project (Welcome)"), "", A_RETURN_WELCOME))
             items.append(menu_sep())
-            items.append(menu_item("Exit", "Ctrl+Q", A_EXIT))
+            items.append(menu_item(self._tr("Exit"), "Ctrl+Q", A_EXIT))
         elif which == 1:  # Edit
-            items.append(PopupItem("Undo", "Ctrl+Z", A_UNDO, 0, ed, 0))
-            items.append(PopupItem("Redo", "Ctrl+Y", A_REDO, 0, ed, 0))
+            items.append(PopupItem(self._tr("Undo"), "Ctrl+Z", A_UNDO, 0, ed, 0))
+            items.append(PopupItem(self._tr("Redo"), "Ctrl+Y", A_REDO, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Cut", "Ctrl+X", A_CUT, 0, ed, 0))
-            items.append(PopupItem("Copy", "Ctrl+C", A_COPY, 0, ed, 0))
-            items.append(PopupItem("Paste", "Ctrl+V", A_PASTE, 0, ed, 0))
-            items.append(PopupItem("Select All", "Ctrl+A", A_SELECT_ALL, 0, ed, 0))
+            items.append(PopupItem(self._tr("Cut"), "Ctrl+X", A_CUT, 0, ed, 0))
+            items.append(PopupItem(self._tr("Copy"), "Ctrl+C", A_COPY, 0, ed, 0))
+            items.append(PopupItem(self._tr("Paste"), "Ctrl+V", A_PASTE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Select All"), "Ctrl+A", A_SELECT_ALL, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Find...", "Ctrl+F", A_FIND_OPEN, 0, ed, 0))
-            items.append(PopupItem("Replace...", "Ctrl+H", A_FIND_REPLACE, 0, ed, 0))
-            items.append(PopupItem("Find in Files...", "Ctrl+Shift+F", A_SEARCH_FIELD, 0, True, 0))
+            items.append(PopupItem(self._tr("Add Selection for Next Occurrence"), "Alt+J", A_MC_ADD_NEXT, 0, ed, 0))
+            items.append(PopupItem(self._tr("Unselect Occurrence"), "Alt+Shift+J", A_MC_DROP_LAST, 0, ed, 0))
+            items.append(PopupItem(self._tr("Select All Occurrences"), "Ctrl+Alt+Shift+J", A_MC_SELECT_ALL, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Duplicate Line", "Ctrl+D", A_DUP_LINE, 0, ed, 0))
-            items.append(PopupItem("Delete Line", "Ctrl+Shift+K", A_DEL_LINE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Find..."), "Ctrl+F", A_FIND_OPEN, 0, ed, 0))
+            items.append(PopupItem(self._tr("Replace..."), "Ctrl+H", A_FIND_REPLACE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Find in Files..."), "Ctrl+Shift+F", A_SEARCH_FIELD, 0, True, 0))
+            items.append(menu_sep())
+            items.append(PopupItem(self._tr("Duplicate Line"), "Ctrl+D", A_DUP_LINE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Delete Line"), "Ctrl+Shift+K", A_DEL_LINE, 0, ed, 0))
         elif which == 2:  # View
-            items.append(menu_item("Hide Main Menu Bar" if self.menu_strip_open else "Show Main Menu Bar", "", A_TOGGLE_MENU_BAR))
-            items.append(menu_item("Hide Project Sidebar" if self.sidebar_open else "Show Project Sidebar", "", A_TOGGLE_SIDEBAR))
-            items.append(menu_item("Hide Bottom Tool Window" if self.panel_open else "Show Bottom Tool Window", "Ctrl+J", A_TOGGLE_PANEL))
+            items.append(menu_item(self._tr("Hide Main Menu Bar") if self.menu_strip_open else self._tr("Show Main Menu Bar"), "", A_TOGGLE_MENU_BAR))
+            items.append(menu_item(self._tr("Hide Project Sidebar") if self.sidebar_open else self._tr("Show Project Sidebar"), "", A_TOGGLE_SIDEBAR))
+            items.append(menu_item(self._tr("Hide Bottom Tool Window") if self.panel_open else self._tr("Show Bottom Tool Window"), "Ctrl+J", A_TOGGLE_PANEL))
             items.append(menu_sep())
-            items.append(menu_item("Split Editor Vertically", "", A_TOGGLE_SPLIT))
-            items.append(menu_item("Hide Minimap" if self.minimap_on else "Show Minimap", "", A_TOGGLE_MINIMAP))
-            items.append(menu_item("Hide Breadcrumbs" if self.settings.breadcrumbs else "Show Breadcrumbs", "", A_TOGGLE_BREADCRUMB))
+            items.append(menu_item(self._tr("Split Editor Vertically"), "", A_TOGGLE_SPLIT))
+            items.append(menu_item(self._tr("Hide Minimap") if self.minimap_on else self._tr("Show Minimap"), "", A_TOGGLE_MINIMAP))
+            items.append(menu_item(self._tr("Hide Breadcrumbs") if self.settings.breadcrumbs else self._tr("Show Breadcrumbs"), "", A_TOGGLE_BREADCRUMB))
             items.append(menu_sep())
-            items.append(menu_item("Switch Theme (Dark / Light)", "", A_TOGGLE_THEME))
-            items.append(menu_item("Increase Font Size", "Ctrl+=", A_FONT_UP))
-            items.append(menu_item("Decrease Font Size", "Ctrl+-", A_FONT_DOWN))
-            items.append(menu_item("Reset Font Size", "Ctrl+0", A_FONT_RESET))
+            items.append(menu_item(self._tr("Switch Theme (Dark / Light)"), "", A_TOGGLE_THEME))
+            items.append(menu_item(self._tr("Increase Font Size"), "Ctrl+=", A_FONT_UP))
+            items.append(menu_item(self._tr("Decrease Font Size"), "Ctrl+-", A_FONT_DOWN))
+            items.append(menu_item(self._tr("Reset Font Size"), "Ctrl+0", A_FONT_RESET))
         elif which == 3:  # Navigate
-            items.append(menu_item("Search Everywhere...", "Ctrl+E", A_PALETTE_OPEN))
-            items.append(PopupItem("Go to Line...", "Ctrl+G", A_GOTO_OPEN, 0, ed, 0))
+            items.append(menu_item(self._tr("Search Everywhere..."), "Shift+Shift", A_PALETTE_OPEN))
+            items.append(PopupItem(self._tr("File Structure Popup..."), "Ctrl+F12", A_STRUCT_POPUP, 0, ed, 0))
+            items.append(PopupItem(self._tr("Go to Line..."), "Ctrl+G", A_GOTO_OPEN, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Declaration or Usages", "F12", A_GOTO_DEF, 0, ed, 0))
-            items.append(PopupItem("Find Usages", "Shift+F12", A_FIND_USAGES, 0, ed, 0))
+            items.append(PopupItem(self._tr("Back"), "Ctrl+Alt+Left", A_NAV_BACK, 0, len(self.nav_back) > 0, 0))
+            items.append(PopupItem(self._tr("Forward"), "Ctrl+Alt+Right", A_NAV_FORWARD, 0, len(self.nav_fwd) > 0, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Next Problem / Error", "", A_NEXT_DIAG, 0, ed, 0))
-            items.append(PopupItem("Previous Problem / Error", "", A_PREV_DIAG, 0, ed, 0))
+            items.append(PopupItem(self._tr("Declaration or Usages"), "F12", A_GOTO_DEF, 0, ed, 0))
+            items.append(PopupItem(self._tr("Find Usages"), "Shift+F12", A_FIND_USAGES, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("File Structure", "", A_LEFT_TAB, LEFT_STRUCTURE, True, 0))
+            items.append(PopupItem(self._tr("Toggle Bookmark"), "F11", A_BOOKMARK_TOGGLE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Show Bookmarks..."), "Shift+F11", A_BOOKMARK_POPUP, 0, True, 0))
+            items.append(menu_sep())
+            items.append(PopupItem(self._tr("Next Problem / Error"), "", A_NEXT_DIAG, 0, ed, 0))
+            items.append(PopupItem(self._tr("Previous Problem / Error"), "", A_PREV_DIAG, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem(self._tr("File Structure Sidebar"), "", A_LEFT_TAB, LEFT_STRUCTURE, True, 0))
+            items.append(PopupItem(self._tr("TODO Tool Window"), "", A_PANEL_TAB, BOT_TODO, True, 0))
         elif which == 4:  # Code
-            items.append(PopupItem("Code Completion", "Ctrl+Space", A_COMPLETE_OPEN, 0, ed, 0))
-            items.append(PopupItem("Quick Documentation", "Ctrl+K", A_HOVER_DOC, 0, ed, 0))
-            items.append(PopupItem("Show Context Actions", "Alt+Enter", A_QUICK_FIX, 0, ed, 0))
+            items.append(PopupItem(self._tr("Code Completion"), "Ctrl+Space", A_COMPLETE_OPEN, 0, ed, 0))
+            items.append(PopupItem(self._tr("Quick Documentation"), "Ctrl+K", A_HOVER_DOC, 0, ed, 0))
+            items.append(PopupItem(self._tr("Show Context Actions"), "Alt+Enter", A_QUICK_FIX, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Reformat Code", "Ctrl+Alt+L", A_FORMAT_DOC, 0, ed, 0))
-            items.append(PopupItem("Comment with Line Comment", "Ctrl+/", A_COMMENT_LINE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Reformat Code"), "Ctrl+Alt+L", A_FORMAT_DOC, 0, ed, 0))
+            items.append(PopupItem(self._tr("Optimize & Sort Imports"), "Ctrl+Alt+O", A_OPTIMIZE_IMPORTS, 0, ed, 0))
+            items.append(PopupItem(self._tr("Comment with Line Comment"), "Ctrl+/", A_COMMENT_LINE, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Move Line Up", "Alt+Up", A_MOVE_UP, 0, ed, 0))
-            items.append(PopupItem("Move Line Down", "Alt+Down", A_MOVE_DOWN, 0, ed, 0))
+            items.append(PopupItem(self._tr("Move Line Up"), "Alt+Up", A_MOVE_UP, 0, ed, 0))
+            items.append(PopupItem(self._tr("Move Line Down"), "Alt+Down", A_MOVE_DOWN, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Collapse All Folds", "", A_FOLD_ALL, 0, ed, 0))
-            items.append(PopupItem("Expand All Folds", "", A_UNFOLD_ALL, 0, ed, 0))
+            items.append(PopupItem(self._tr("Collapse All Folds"), "", A_FOLD_ALL, 0, ed, 0))
+            items.append(PopupItem(self._tr("Expand All Folds"), "", A_UNFOLD_ALL, 0, ed, 0))
         elif which == 5:  # Refactor
-            items.append(PopupItem("Rename...", "F2", A_RENAME_OPEN, 0, ed, 0))
-            items.append(PopupItem("Reformat File", "Ctrl+Alt+L", A_FORMAT_DOC, 0, ed, 0))
+            items.append(PopupItem(self._tr("Rename..."), "F2", A_RENAME_OPEN, 0, ed, 0))
+            items.append(PopupItem(self._tr("Reformat File"), "Ctrl+Alt+L", A_FORMAT_DOC, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Find Usages before Refactor", "Shift+F12", A_FIND_USAGES, 0, ed, 0))
+            items.append(PopupItem(self._tr("Find Usages before Refactor"), "Shift+F12", A_FIND_USAGES, 0, ed, 0))
         elif which == 6:  # Run
-            items.append(PopupItem("Run Current File", "F5", A_RUN, 0, not self.job_active(), 0))
-            items.append(PopupItem("Build Executable", "Ctrl+B", A_BUILD, 0, not self.job_active(), 0))
-            items.append(PopupItem("Run Built Executable", "F6", A_RUN_EXE, 0, not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Run Current File"), "F5", A_RUN, 0, not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Build Executable"), "Ctrl+B", A_BUILD, 0, not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Run Built Executable"), "F6", A_RUN_EXE, 0, not self.job_active(), 0))
             items.append(menu_sep())
-            items.append(PopupItem("Emit LLVM IR", "", A_EMIT_LLVM, 0, ed and not self.job_active(), 0))
-            items.append(PopupItem("Emit Assembly (ASM)", "", A_EMIT_ASM, 0, ed and not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Emit LLVM IR"), "", A_EMIT_LLVM, 0, ed and not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Emit Assembly (ASM)"), "", A_EMIT_ASM, 0, ed and not self.job_active(), 0))
             items.append(menu_sep())
-            items.append(PopupItem("Stop", "F9", A_STOP, 0, self.job_active(), 0))
+            items.append(PopupItem(self._tr("Stop"), "F9", A_STOP, 0, self.job_active(), 0))
         elif which == 7:  # Tools (includes live installed Plugins!)
-            items.append(menu_item("Plugins (Marketplace & Installed)...", "", A_OPEN_PLUGINS))
-            items.append(menu_item("Open Plugins Folder", "", A_PLUG_OPEN_DIR))
-            items.append(menu_item("Reload Plugins", "", A_PLUG_RELOAD))
+            items.append(menu_item(self._tr("Plugins (Marketplace & Installed)..."), "", A_OPEN_PLUGINS))
+            items.append(menu_item(self._tr("Open Plugins Folder"), "", A_PLUG_OPEN_DIR))
+            items.append(menu_item(self._tr("Reload Plugins"), "", A_PLUG_RELOAD))
             items.append(menu_sep())
-            items.append(menu_item("Open Integrated Terminal", "", A_TERM_START))
-            items.append(menu_item("Configure Mojo SDK...", "", A_EXT_LIBS))
-            items.append(menu_item("Install Mojo SDK Automatically...", "", A_INSTALL_MOJO))
+            items.append(menu_item(self._tr("Open Integrated Terminal"), "", A_TERM_START))
+            items.append(menu_item(self._tr("Configure Mojo SDK..."), "", A_EXT_LIBS))
+            items.append(menu_item(self._tr("Install Mojo SDK Automatically..."), "", A_INSTALL_MOJO))
             var any_pl = False
             for k in range(len(self.plugins)):
                 var pl = self.plugins[k].copy()
                 if pl.installed and pl.enabled and pl.action_label.byte_length() > 0:
                     if not any_pl:
                         items.append(menu_sep())
-                        items.append(PopupItem("Installed Plugins", "", A_NONE, -1, False, 3))
+                        items.append(PopupItem(self._tr("Installed Plugins"), "", A_NONE, -1, False, 3))
                         any_pl = True
                     items.append(PopupItem(pl.action_label, pl.kind, A_PLUG_RUN, k, True, 0))
         elif which == 8:  # Git
-            items.append(PopupItem("Branches...", "", A_GIT_POPUP_OPEN, 180, self.git.is_repo, 0))
-            items.append(PopupItem("Commit...", "", A_GIT_OPEN_COMMIT, 0, self.git.is_repo, 0))
-            items.append(menu_item("Open Git Log", "", A_GIT_WIDGET))
+            items.append(PopupItem(self._tr("Branches..."), "", A_GIT_POPUP_OPEN, 180, self.git.is_repo, 0))
+            items.append(PopupItem(self._tr("Commit..."), "", A_GIT_OPEN_COMMIT, 0, self.git.is_repo, 0))
+            items.append(menu_item(self._tr("Open Git Log"), "", A_GIT_WIDGET))
             items.append(menu_sep())
-            items.append(PopupItem("Update Project (Pull)", "Ctrl+T", A_GIT_PULL, 0, self.git.is_repo, 0))
-            items.append(PopupItem("Push...", "", A_GIT_PUSH, 0, self.git.is_repo, 0))
-            items.append(PopupItem("Fetch", "", A_GIT_FETCH, 0, self.git.is_repo, 0))
+            items.append(PopupItem(self._tr("Update Project (Pull)"), "Ctrl+T", A_GIT_PULL, 0, self.git.is_repo, 0))
+            items.append(PopupItem(self._tr("Push..."), "", A_GIT_PUSH, 0, self.git.is_repo, 0))
+            items.append(PopupItem(self._tr("Fetch"), "", A_GIT_FETCH, 0, self.git.is_repo, 0))
             items.append(menu_sep())
-            items.append(menu_item("Refresh Git Status", "", A_GIT_REFRESH))
-            items.append(PopupItem("Stage All Changes", "", A_GIT_STAGE_ALL, 0, self.git.is_repo and len(self.git.files) > 0, 0))
-            items.append(menu_item("Clone Repository...", "", A_START_CLONE))
+            items.append(menu_item(self._tr("Refresh Git Status"), "", A_GIT_REFRESH))
+            items.append(PopupItem(self._tr("Stage All Changes"), "", A_GIT_STAGE_ALL, 0, self.git.is_repo and len(self.git.files) > 0, 0))
+            items.append(menu_item(self._tr("Clone Repository..."), "", A_START_CLONE))
         elif which == 9:  # Window
-            items.append(menu_item("Split Vertically", "", A_TOGGLE_SPLIT))
-            items.append(menu_item("Toggle Project / Commit Sidebar", "", A_TOGGLE_SIDEBAR))
-            items.append(menu_item("Toggle Bottom Tool Window", "Ctrl+J", A_TOGGLE_PANEL))
+            items.append(menu_item(self._tr("Split Vertically"), "", A_TOGGLE_SPLIT))
+            items.append(menu_item(self._tr("Toggle Project / Commit Sidebar"), "", A_TOGGLE_SIDEBAR))
+            items.append(menu_item(self._tr("Toggle Bottom Tool Window"), "Ctrl+J", A_TOGGLE_PANEL))
             items.append(menu_sep())
-            items.append(menu_item("Close Active Tab", "Ctrl+W", A_CLOSE_TAB))
-            items.append(menu_item("Return to Welcome Screen", "", A_RETURN_WELCOME))
+            items.append(menu_item(self._tr("Close Active Tab"), "Ctrl+W", A_CLOSE_TAB))
+            items.append(menu_item(self._tr("Return to Welcome Screen"), "", A_RETURN_WELCOME))
         elif which == 20:  # PyCharm Dark Editor Right-Click Context Menu!
-            var fname = self.tabs[self.active].name if ed else "File"
-            items.append(PopupItem("Show Context Actions", "Alt+Enter", A_QUICK_FIX, 0, ed, 0))
+            var fname = self.tabs[self.active].name if ed else self._tr("File")
+            items.append(PopupItem(self._tr("Show Context Actions"), "Alt+Enter", A_QUICK_FIX, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Cut", "Ctrl+X", A_CUT, 0, ed, 0))
-            items.append(PopupItem("Copy", "Ctrl+C", A_COPY, 0, ed, 0))
-            items.append(PopupItem("Paste", "Ctrl+V", A_PASTE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Cut"), "Ctrl+X", A_CUT, 0, ed, 0))
+            items.append(PopupItem(self._tr("Copy"), "Ctrl+C", A_COPY, 0, ed, 0))
+            items.append(PopupItem(self._tr("Paste"), "Ctrl+V", A_PASTE, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Find Usages", "Shift+F12", A_FIND_USAGES, 0, ed, 0))
-            items.append(PopupItem("Go to Declaration", "F12", A_GOTO_DEF, 0, ed, 0))
-            items.append(PopupItem("Quick Documentation", "Ctrl+K", A_HOVER_DOC, 0, ed, 0))
+            items.append(PopupItem(self._tr("Find Usages"), "Shift+F12", A_FIND_USAGES, 0, ed, 0))
+            items.append(PopupItem(self._tr("Go to Declaration"), "F12", A_GOTO_DEF, 0, ed, 0))
+            items.append(PopupItem(self._tr("File Structure Popup"), "Ctrl+F12", A_STRUCT_POPUP, 0, ed, 0))
+            items.append(PopupItem(self._tr("Quick Documentation"), "Ctrl+K", A_HOVER_DOC, 0, ed, 0))
+            items.append(PopupItem(self._tr("Toggle Bookmark"), "F11", A_BOOKMARK_TOGGLE, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Collapse All Folds", "", A_FOLD_ALL, 0, ed, 0))
-            items.append(PopupItem("Expand All Folds", "", A_UNFOLD_ALL, 0, ed, 0))
+            items.append(PopupItem(self._tr("Rename..."), "F2", A_RENAME_OPEN, 0, ed, 0))
+            items.append(PopupItem(self._tr("Reformat Code"), "Ctrl+Alt+L", A_FORMAT_DOC, 0, ed, 0))
+            items.append(PopupItem(self._tr("Optimize Imports"), "Ctrl+Alt+O", A_OPTIMIZE_IMPORTS, 0, ed, 0))
+            items.append(PopupItem(self._tr("Comment with Line Comment"), "Ctrl+/", A_COMMENT_LINE, 0, ed, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Rename...", "F2", A_RENAME_OPEN, 0, ed, 0))
-            items.append(PopupItem("Reformat Code", "Ctrl+Alt+L", A_FORMAT_DOC, 0, ed, 0))
-            items.append(PopupItem("Comment with Line Comment", "Ctrl+/", A_COMMENT_LINE, 0, ed, 0))
+            items.append(PopupItem(self._tr("Run '") + fname + "'", "F5", A_RUN, 0, not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Build Executable"), "Ctrl+B", A_BUILD, 0, not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Emit LLVM IR"), "", A_EMIT_LLVM, 0, ed and not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Emit Assembly (ASM)"), "", A_EMIT_ASM, 0, ed and not self.job_active(), 0))
             items.append(menu_sep())
-            items.append(PopupItem("Run '" + fname + "'", "F5", A_RUN, 0, not self.job_active(), 0))
-            items.append(PopupItem("Build Executable", "Ctrl+B", A_BUILD, 0, not self.job_active(), 0))
-            items.append(PopupItem("Emit LLVM IR", "", A_EMIT_LLVM, 0, ed and not self.job_active(), 0))
-            items.append(PopupItem("Emit Assembly (ASM)", "", A_EMIT_ASM, 0, ed and not self.job_active(), 0))
+            items.append(PopupItem(self._tr("Git: Show Diff"), "", A_GIT_SHOW_DIFF, -1, self.git.is_repo and ed, 0))
+            items.append(PopupItem(self._tr("Git: Open Log"), "", A_GIT_WIDGET, 0, True, 0))
+            items.append(PopupItem(self._tr("Git: Commit Changes"), "", A_LEFT_TAB, LEFT_GIT, True, 0))
+        elif which == 21:  # PyCharm Project Tree Right-Click Context Menu!
+            var has_row = self.ctx_tree_idx >= 0 and self.ctx_tree_idx < len(self.project.rows)
+            items.append(PopupItem(self._tr("New File..."), "", A_TREE_NEW_FILE, self.ctx_tree_idx, self.project.root.byte_length() > 0, 0))
+            items.append(PopupItem(self._tr("New Directory..."), "", A_TREE_NEW_DIR, self.ctx_tree_idx, self.project.root.byte_length() > 0, 0))
             items.append(menu_sep())
-            items.append(PopupItem("Git: Open Log", "", A_GIT_WIDGET, 0, True, 0))
-            items.append(PopupItem("Git: Commit Changes", "", A_LEFT_TAB, LEFT_GIT, True, 0))
+            items.append(PopupItem(self._tr("Rename..."), "", A_TREE_RENAME, self.ctx_tree_idx, has_row, 0))
+            items.append(PopupItem(self._tr("Delete..."), "", A_TREE_DELETE, self.ctx_tree_idx, has_row, 0))
+            items.append(menu_sep())
+            items.append(PopupItem(self._tr("Copy Path"), "", A_TREE_COPY_PATH, self.ctx_tree_idx, has_row, 0))
+            items.append(PopupItem(self._tr("Open in Explorer"), "", A_TREE_REVEAL, self.ctx_tree_idx, has_row, 0))
+            items.append(menu_sep())
+            items.append(PopupItem(self._tr("Refresh Project Tree"), "", A_REFRESH_TREE, 0, True, 0))
+        elif which == 22:  # PyCharm Editor Tab Right-Click Context Menu!
+            var ti = self.ctx_tab_idx
+            var ok_t = ti >= 0 and ti < len(self.tabs)
+            var has_p = ok_t and self.tabs[ti].path.byte_length() > 0
+            items.append(PopupItem(self._tr("Close"), "Ctrl+W", A_TAB_CLOSE, ti, ok_t, 0))
+            items.append(PopupItem(self._tr("Close Other Tabs"), "", A_TAB_CLOSE_OTHERS, ti, len(self.tabs) > 1 and ok_t, 0))
+            items.append(PopupItem(self._tr("Close All Tabs"), "", A_TAB_CLOSE_ALL, 0, len(self.tabs) > 0, 0))
+            items.append(menu_sep())
+            items.append(PopupItem(self._tr("Split Right"), "", A_TOGGLE_SPLIT, 0, ok_t, 0))
+            items.append(PopupItem(self._tr("Show Git Diff"), "", A_GIT_SHOW_DIFF, -1, self.git.is_repo and has_p, 0))
+            items.append(menu_sep())
+            items.append(PopupItem(self._tr("Copy Path"), "", A_TAB_COPY_PATH, ti, has_p, 0))
+            items.append(PopupItem(self._tr("Open in Explorer"), "", A_TAB_REVEAL, ti, has_p, 0))
         else:  # Help (10)
-            items.append(menu_item("Search Everywhere / Actions", "Ctrl+E", A_PALETTE_OPEN))
-            items.append(menu_item("Settings / Keymap...", "Ctrl+Alt+S", A_SETTINGS))
+            items.append(menu_item(self._tr("Search Everywhere / Actions"), "Ctrl+E", A_PALETTE_OPEN))
+            items.append(menu_item(self._tr("Settings / Keymap..."), "Ctrl+Alt+S", A_SETTINGS))
             items.append(menu_sep())
-            items.append(menu_item("moJoJo on GitHub", "", A_GITHUB))
-            items.append(menu_item("About moJoJo", "F1", A_ABOUT))
+            items.append(menu_item(self._tr("moJoJo on GitHub"), "", A_GITHUB))
+            items.append(menu_item(self._tr("About moJoJo"), "F1", A_ABOUT))
         return items^
 
-    def open_editor_context_menu(mut self, x_in: Int, y_in: Int) -> None:
+    def open_context_menu_kind(mut self, which: Int, x_in: Int, y_in: Int) -> None:
         if self.popup_kind > 0:
             host.popup_hide()
-        var items = self._menu_items(20)
-        var w = 276
+        var items = self._menu_items(which)
+        var w = 248
         var h = 12
         var c = Canvas(0, self.theme)
         for k in range(len(items)):
@@ -3331,22 +4325,26 @@ struct App(Movable):
                 var tw = c.text_w(items[k].label, 12.5, 400) + c.text_w(items[k].shortcut, 11.5, 400)
                 if tw + 60 > w:
                     w = tw + 60
-        w = clamp_int(w, 220, max(220, self.w - 16))
+        w = clamp_int(w, 200, max(200, self.w - 16))
         var x = clamp_int(x_in, 8, max(8, self.w - 8 - w))
         var y = y_in
         if y + h > self.h - 8:
             y = max(8, self.h - 8 - h)
         self.popup_items = items^
         self.popup_kind = POPUP_MENU
-        self.menu_which = 20
+        self.menu_which = which
         self.popup_x = x
         self.popup_y = y
         self.popup_w = w
         self.popup_h = h
         self.popup_hot = -1
         host.popup_show(x, y, w, h)
+        host.focus_main()
         self.draw_popup()
         self.dirty = True
+
+    def open_editor_context_menu(mut self, x_in: Int, y_in: Int) -> None:
+        self.open_context_menu_kind(20, x_in, y_in)
 
     def open_menu(mut self, which: Int, anchor_x: Int) -> None:
         if self.popup_kind > 0:
@@ -3379,6 +4377,7 @@ struct App(Movable):
         self.popup_h = h
         self.popup_hot = -1
         host.popup_show(x, y, w, h)
+        host.focus_main()
         self.draw_popup()
         self.dirty = True
 
@@ -3386,18 +4385,27 @@ struct App(Movable):
         if self.popup_kind > 0:
             host.popup_hide()
         var items = List[PopupItem]()
-        items.append(PopupItem("Open Folder...", "", A_OPEN_FOLDER, 0, True, 0))
-        items.append(PopupItem("New File", "Ctrl+N", A_NEW, 0, True, 0))
-        items.append(PopupItem("Welcome Screen", "", A_RETURN_WELCOME, 0, True, 0))
+        items.append(PopupItem(self._tr("Open..."), "", A_OPEN_FOLDER, 0, True, 0))
+        items.append(PopupItem(self._tr("Clone Repository..."), "", A_START_CLONE, 0, True, 0))
+        items.append(PopupItem(self._tr("Welcome Screen"), "", A_RETURN_WELCOME, 0, True, 0))
         var rec = recent_list(self.settings)
         if len(rec) > 0:
             items.append(menu_sep())
-            for k in range(min(len(rec), 6)):
-                items.append(PopupItem(file_name(rec[k]), "", A_PROJ_PICK_RECENT, k, True, 0))
-        var w = 264
+            items.append(PopupItem(self._tr("RECENT PROJECTS"), "", A_NONE, -1, False, 3))
+            for k in range(min(len(rec), 8)):
+                items.append(PopupItem(file_name(rec[k]), rec[k], A_PROJ_PICK_RECENT, k, True, 4))
+        var w = 312
         var h = 12
         for k in range(len(items)):
-            h += 9 if items[k].kind == 1 else 26
+            var kd = items[k].kind
+            if kd == 1:
+                h += 9
+            elif kd == 3:
+                h += 22
+            elif kd == 4:
+                h += 38
+            else:
+                h += 26
         var x = clamp_int(anchor_x, 8, max(8, self.w - 8 - w))
         var y = HEADER_H + 2
         self.popup_items = items^
@@ -3409,6 +4417,7 @@ struct App(Movable):
         self.popup_h = h
         self.popup_hot = -1
         host.popup_show(x, y, w, h)
+        host.focus_main()
         self.draw_popup()
         self.dirty = True
 
@@ -3416,13 +4425,13 @@ struct App(Movable):
         if self.popup_kind > 0:
             host.popup_hide()
         var items = List[PopupItem]()
-        items.append(PopupItem("Dark Themes", "", A_NONE, -1, False, 3))
+        items.append(PopupItem(self._tr("Dark Themes"), "", A_NONE, -1, False, 3))
         for ti in range(theme_count()):
             var t = make_theme(ti)
             if t.is_dark:
                 items.append(PopupItem(t.name, "", A_DLG_THEME_NEXT, ti, True, 2))
         items.append(menu_sep())
-        items.append(PopupItem("Light Themes", "", A_NONE, -1, False, 3))
+        items.append(PopupItem(self._tr("Light Themes"), "", A_NONE, -1, False, 3))
         for ti in range(theme_count()):
             var t = make_theme(ti)
             if not t.is_dark:
@@ -3447,6 +4456,7 @@ struct App(Movable):
         self.popup_h = h
         self.popup_hot = -1
         host.popup_show(x, y, w, h)
+        host.focus_main()
         self.draw_popup()
         self.dirty = True
 
@@ -3454,12 +4464,12 @@ struct App(Movable):
         if self.popup_kind > 0:
             host.popup_hide()
         var items = List[PopupItem]()
-        items.append(PopupItem("Project Files", "", A_LEFT_TAB, LEFT_PROJECT, True, 2))
-        items.append(PopupItem("Commit", "", A_LEFT_TAB, LEFT_GIT, True, 2))
-        items.append(PopupItem("Structure Outline", "", A_LEFT_TAB, LEFT_STRUCTURE, True, 2))
+        items.append(PopupItem(self._tr("Project Files"), "", A_LEFT_TAB, LEFT_PROJECT, True, 2))
+        items.append(PopupItem(self._tr("Commit"), "", A_LEFT_TAB, LEFT_GIT, True, 2))
+        items.append(PopupItem(self._tr("Structure Outline"), "", A_LEFT_TAB, LEFT_STRUCTURE, True, 2))
         items.append(menu_sep())
-        items.append(PopupItem("Open Folder...", "", A_OPEN_FOLDER, 0, True, 0))
-        items.append(PopupItem("Refresh Tree", "", A_REFRESH_TREE, 0, True, 0))
+        items.append(PopupItem(self._tr("Open Folder..."), "", A_OPEN_FOLDER, 0, True, 0))
+        items.append(PopupItem(self._tr("Refresh Tree"), "", A_REFRESH_TREE, 0, True, 0))
         var w = 196
         var h = 12 + 5 * 26 + 9
         var x = clamp_int(anchor_x, 8, max(8, self.w - 8 - w))
@@ -3473,6 +4483,7 @@ struct App(Movable):
         self.popup_h = h
         self.popup_hot = -1
         host.popup_show(x, y, w, h)
+        host.focus_main()
         self.draw_popup()
         self.dirty = True
 
@@ -3480,8 +4491,8 @@ struct App(Movable):
         if self.popup_kind > 0:
             host.popup_hide()
         var items = List[PopupItem]()
-        items.append(PopupItem("Debug  (-O0 -g1, fast builds)", "", A_CONFIG_SET, 0, True, 2))
-        items.append(PopupItem("Release  (-O3, optimized)", "", A_CONFIG_SET, 1, True, 2))
+        items.append(PopupItem(self._tr("Debug  (-O0 -g1, fast builds)"), "", A_CONFIG_SET, 0, True, 2))
+        items.append(PopupItem(self._tr("Release  (-O3, optimized)"), "", A_CONFIG_SET, 1, True, 2))
         var w = 264
         var h = 12 + 2 * 26
         var x = clamp_int(anchor_x, 8, max(8, self.w - 8 - w))
@@ -3495,16 +4506,22 @@ struct App(Movable):
         self.popup_h = h
         self.popup_hot = -1
         host.popup_show(x, y, w, h)
+        host.focus_main()
         self.draw_popup()
         self.dirty = True
 
     def _menu_item_at(self, y: Int) -> Int:
         var yy = 6
         for k in range(len(self.popup_items)):
-            if self.popup_items[k].kind == 1:
+            var kd = self.popup_items[k].kind
+            if kd == 1:
                 yy += 9
-            elif self.popup_items[k].kind == 3:
+            elif kd == 3:
                 yy += 22
+            elif kd == 4:
+                if y >= yy and y < yy + 38:
+                    return k
+                yy += 38
             else:
                 if y >= yy and y < yy + 26:
                     return k
@@ -3533,7 +4550,9 @@ struct App(Movable):
         if action >= A_MENU_FILE and action <= A_MENU_HELP:
             self.open_menu(action - A_MENU_FILE, arg)
             return
-        if action == A_HAMBURGER or action == A_TOGGLE_MENU_BAR:
+        if action == A_UI_LANGUAGE:
+            self._set_ui_language(arg == 1)
+        elif action == A_HAMBURGER or action == A_TOGGLE_MENU_BAR:
             self.menu_strip_open = not self.menu_strip_open
             self.settings.menu_bar = self.menu_strip_open
             save_settings(self.settings)
@@ -3557,9 +4576,9 @@ struct App(Movable):
                 var pl = self.plugins[arg].copy()
                 if install_plugin(pl):
                     self.plugins[arg] = pl.copy()
-                    self.status_msg = "Installed plugin: " + pl.name
+                    self.status_msg = self._tr("Installed plugin: ") + pl.name
                 else:
-                    self.status_msg = "Failed to install plugin: " + pl.name
+                    self.status_msg = self._tr("Failed to install plugin: ") + pl.name
                 self.draw_popup()
                 self.dirty = True
         elif action == A_PLUG_TOGGLE:
@@ -3568,7 +4587,7 @@ struct App(Movable):
                 var nxt = not pl.enabled
                 if set_plugin_enabled(pl, nxt):
                     self.plugins[arg] = pl.copy()
-                    self.status_msg = ("Enabled plugin: " if nxt else "Disabled plugin: ") + pl.name
+                    self.status_msg = (self._tr("Enabled plugin: ") if nxt else self._tr("Disabled plugin: ")) + pl.name
                 self.draw_popup()
                 self.dirty = True
         elif action == A_PLUG_REMOVE:
@@ -3576,12 +4595,12 @@ struct App(Movable):
                 var pl = self.plugins[arg].copy()
                 if uninstall_plugin(pl):
                     self.plugins = discover_plugins(self.project.root)
-                    self.status_msg = "Uninstalled plugin: " + pl.name
+                    self.status_msg = self._tr("Uninstalled plugin: ") + pl.name
                 self.draw_popup()
                 self.dirty = True
         elif action == A_PLUG_RELOAD:
             self.plugins = discover_plugins(self.project.root)
-            self.status_msg = "Plugins reloaded (" + String(len(self.plugins)) + " available)"
+            self.status_msg = self._tr("Plugins reloaded (") + String(len(self.plugins)) + self._tr(" available)")
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
             self.dirty = True
@@ -3612,7 +4631,7 @@ struct App(Movable):
                     scintilla.set_text(fresh)
                     self.refresh_lex()
                     self._update_title()
-                    self.status_msg = "Reloaded " + self.tabs[self.active].name
+                    self.status_msg = self._tr("Reloaded ") + self.tabs[self.active].name
                     self.dirty = True
         elif action == A_INSTALL_MOJO:
             self._start_install_mojo()
@@ -3642,7 +4661,26 @@ struct App(Movable):
         elif action == A_PROJ_PICK_RECENT:
             var rec = recent_list(self.settings)
             if arg >= 0 and arg < len(rec):
-                self._open_recent(rec[arg])
+                self._open_recent(rec[arg], True)
+        elif action == A_OPEN_PROJ_THIS:
+            var target = self.pending_open_project
+            self.pending_open_project = ""
+            self.close_popup()
+            if target.byte_length() > 0:
+                _ = self._switch_project(target, True)
+        elif action == A_OPEN_PROJ_NEW:
+            var target = self.pending_open_project
+            self.pending_open_project = ""
+            self.close_popup()
+            if target.byte_length() > 0:
+                if host.launch_new_window(target):
+                    self.status_msg = self._tr("Opened ") + file_name(target) + self._tr(" in a new window")
+                else:
+                    self.status_msg = self._tr("Failed to launch new window")
+                self.dirty = True
+        elif action == A_OPEN_PROJ_CANCEL:
+            self.pending_open_project = ""
+            self.close_popup()
         elif action == A_GIT_WIDGET:
             self.panel_open = True
             self.bottom_tab = BOT_GIT
@@ -3669,7 +4707,7 @@ struct App(Movable):
         elif action == A_CONFIG_SET:
             self.settings.config = arg
             save_settings(self.settings)
-            self.status_msg = "Configuration: " + config_label(arg)
+            self.status_msg = self._tr("Configuration: ") + config_label(arg)
             self.dirty = True
         elif action == A_LEFT_TAB:
             if self.sidebar_open and self.left_tab == arg:
@@ -3686,6 +4724,7 @@ struct App(Movable):
             self.dirty = True
         elif action == A_STRUCT_PICK:
             if arg >= 0 and arg < len(self.outline):
+                self._push_nav()
                 host.sci_goto_line(self.outline[arg].line)
                 host.sci_focus()
                 self._poll_caret()
@@ -3703,7 +4742,7 @@ struct App(Movable):
         elif action == A_REFRESH_TREE:
             self.project.refresh()
             self._reindex()
-            self.status_msg = "Project refreshed"
+            self.status_msg = self._tr("Project refreshed")
             self.dirty = True
         elif action == A_TAB:
             self.activate(arg)
@@ -3728,11 +4767,13 @@ struct App(Movable):
                 self.panel_open = False
             else:
                 self.panel_open = True
-                self.bottom_tab = clamp_int(arg, 0, 5)
+                self.bottom_tab = clamp_int(arg, 0, 6)
                 if self.bottom_tab == BOT_GIT:
                     self._refresh_git_now()
                 elif self.bottom_tab == BOT_TERMINAL and not self.term_on:
                     self._term_start()
+                elif self.bottom_tab == BOT_TODO and len(self.todos) == 0:
+                    self._refresh_todos()
             self.settings.panel_open = self.panel_open
             self.settings.bottom_tab = self.bottom_tab
             save_settings(self.settings)
@@ -3750,10 +4791,11 @@ struct App(Movable):
             var all_click = self._all_diags()
             if arg >= 0 and arg < len(all_click):
                 var d = all_click[arg].copy()
+                self._push_nav()
                 self.open_path(d.path)
                 host.sci_goto(max(0, d.line - 1), max(0, d.col - 1))
                 host.sci_focus()
-                self.status_msg = "Jumped to " + file_name(d.path) + ":" + String(d.line)
+                self.status_msg = self._tr("Jumped to ") + file_name(d.path) + ":" + String(d.line)
                 self.dirty = True
         elif action == A_OUTPUT_CLEAR:
             self.job.output = ""
@@ -3764,7 +4806,7 @@ struct App(Movable):
         elif action == A_START_NEW:
             self.new_untitled()
         elif action == A_START_FOLDER:
-            self.open_folder_dialog()
+            self.open_folder_dialog(False)
         elif action == A_NEW:
             self.new_untitled()
         elif action == A_OPEN_FILE:
@@ -3845,7 +4887,7 @@ struct App(Movable):
             self.settings.theme = THEME_ISLANDS_LIGHT if self.theme.is_dark else THEME_ISLANDS_DARK
             self._apply_theme()
             save_settings(self.settings)
-            self.status_msg = "Theme: " + self.theme.name
+            self.status_msg = self._tr("Theme: ") + self.theme.name
             self.dirty = True
         elif action == A_FONT_UP:
             self._change_font(1)
@@ -3875,7 +4917,7 @@ struct App(Movable):
                 self.settings.theme = arg
                 self._apply_theme()
                 save_settings(self.settings)
-                self.status_msg = "Theme: " + theme_name(arg)
+                self.status_msg = self._tr("Theme: ") + theme_name(arg)
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
             self.dirty = True
@@ -3897,9 +4939,9 @@ struct App(Movable):
                 self.settings.accent = acc
                 self._apply_theme()
                 save_settings(self.settings)
-                self.status_msg = "Accent updated"
+                self.status_msg = self._tr("Accent updated")
             else:
-                self.status_msg = "Accent must be RRGGBB hex"
+                self.status_msg = self._tr("Accent must be RRGGBB hex")
             self.dirty = True
             self.draw_popup()
         elif action == A_DLG_ACCENT_RESET:
@@ -3907,7 +4949,7 @@ struct App(Movable):
             self.settings.accent = ""
             self._apply_theme()
             save_settings(self.settings)
-            self.status_msg = "Accent reset"
+            self.status_msg = self._tr("Accent reset")
             self.dirty = True
             self.draw_popup()
         elif action == A_DLG_FONT_MINUS:
@@ -3930,7 +4972,7 @@ struct App(Movable):
             host.popup_hide()
             var init_dir = self.project.root if self.edit_sdk.byte_length() == 0 else dir_name(self.edit_sdk)
             var buf = List[Byte](length=4096, fill=0)
-            var p = host.dialog_open_file("Select mojo.cmd or mojo.exe", init_dir, buf)
+            var p = host.dialog_open_file(self._tr("Select mojo.cmd or mojo.exe"), init_dir, buf)
             if p.byte_length() > 0:
                 self.edit_sdk = p
                 self.field_focus = 1
@@ -3943,7 +4985,7 @@ struct App(Movable):
             self.settings.sdk_path = ""
             self.sdk = detect_sdk("")
             save_settings(self.settings)
-            self.status_msg = "SDK auto-detect: " + ("found" if self.sdk.found else "not found")
+            self.status_msg = self._tr("SDK auto-detect: ") + (self._tr("found") if self.sdk.found else self._tr("not found"))
             self.dirty = True
             self.draw_popup()
         elif action == A_DLG_CONFIG_DEBUG:
@@ -3960,7 +5002,7 @@ struct App(Movable):
                 self.draw_popup()
         elif action == A_DLG_APPLY:
             self._apply_fields()
-            self.status_msg = "Settings saved"
+            self.status_msg = self._tr("Settings saved")
             self.draw_popup()
         elif action == A_DLG_FIELD_SDK:
             self.field_focus = 1
@@ -4009,20 +5051,20 @@ struct App(Movable):
             self._toggle_eol()
         elif action == A_TOGGLE_SPLIT:
             self.split_on = not self.split_on
-            self.status_msg = "Split editor: on" if self.split_on else "Split editor: off"
+            self.status_msg = self._tr("Split editor: on") if self.split_on else self._tr("Split editor: off")
             self.dirty = True
         elif action == A_TOGGLE_MINIMAP:
             self.minimap_on = not self.minimap_on
             self.settings.minimap = self.minimap_on
             save_settings(self.settings)
-            self.status_msg = "Minimap: on" if self.minimap_on else "Minimap: off"
+            self.status_msg = self._tr("Minimap: on") if self.minimap_on else self._tr("Minimap: off")
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
             self.dirty = True
         elif action == A_START_RECENT:
             var rec = recent_list(self.settings)
             if arg >= 0 and arg < len(rec):
-                self._open_recent(rec[arg])
+                self._open_recent(rec[arg], False)
         elif action == A_WEL_RECENT_DEL:
             self._remove_recent(arg)
         elif action == A_WEL_TAB:
@@ -4069,6 +5111,7 @@ struct App(Movable):
         elif action == A_SEARCH_HIT:
             if arg >= 0 and arg < len(self.search_matches):
                 var m = self.search_matches[arg].copy()
+                self._push_nav()
                 self.open_path(m.path)
                 host.sci_goto(max(0, m.line - 1), max(0, m.col - 1))
                 host.sci_focus()
@@ -4102,7 +5145,7 @@ struct App(Movable):
             self._term_start()
         elif action == A_GIT_REFRESH:
             self._refresh_git_now()
-            self.status_msg = "Git refreshed"
+            self.status_msg = self._tr("Git refreshed")
             self.dirty = True
         elif action == A_GIT_FILE:
             if arg >= 0 and arg < len(self.git.files):
@@ -4138,14 +5181,14 @@ struct App(Movable):
         elif action == A_GIT_ROLLBACK:
             if self.git_sel >= 0 and self.git_sel < len(self.git.files):
                 var rp = self.git.files[self.git_sel].path
-                var okc = host.confirm("Rollback Changes", "Discard local changes to:\n" + rp + "?")
+                var okc = host.confirm(self._tr("Rollback Changes"), self._tr("Discard local changes to:\n") + rp + "?")
                 if okc == 1:
                     var r = git_rollback_file(self.project.root, rp)
                     self.status_msg = r[1]
                     self._refresh_git_now()
                     self.dirty = True
             else:
-                self.status_msg = "Select a modified file first"
+                self.status_msg = self._tr("Select a modified file first")
                 self.dirty = True
         elif action == A_GIT_COMMIT:
             var r = git_commit_checked(self.project.root, self.git.files, self.git_msg_text, self.git_amend)
@@ -4312,6 +5355,181 @@ struct App(Movable):
             self._format_document()
         elif action == A_QUICK_FIX:
             self._quick_fix()
+        elif action == A_NAV_BACK:
+            self._nav_go_back()
+        elif action == A_NAV_FORWARD:
+            self._nav_go_forward()
+        elif action == A_STRUCT_POPUP:
+            self._open_structure_popup()
+        elif action == A_STRUCT_POPUP_PICK:
+            self._structure_pick(arg)
+        elif action == A_INTENTION_PICK:
+            self._apply_intention(arg)
+        elif action == A_OPTIMIZE_IMPORTS:
+            self._optimize_imports()
+        elif action == A_BOOKMARK_TOGGLE:
+            if self.has_tab():
+                self._poll_caret()
+                self._toggle_bookmark_at(max(1, self.tabs[self.active].line))
+        elif action == A_BOOKMARK_POPUP:
+            self._open_bookmarks_popup()
+        elif action == A_BOOKMARK_PICK:
+            if arg >= 0 and arg < len(self.bookmarks):
+                var bm = self.bookmarks[arg].copy()
+                self.close_popup()
+                if host.fs_exists(bm.path):
+                    self._push_nav()
+                    self.open_path(bm.path)
+                    host.sci_goto_line(bm.line)
+                    host.sci_focus()
+                    self.status_msg = self._tr("Bookmark -> ") + file_name(bm.path) + ":" + String(bm.line)
+                    self.dirty = True
+        elif action == A_BOOKMARK_DEL:
+            if arg >= 0 and arg < len(self.bookmarks):
+                var rest = List[Bookmark]()
+                for k in range(len(self.bookmarks)):
+                    if k != arg:
+                        rest.append(self.bookmarks[k].copy())
+                self.bookmarks = rest^
+                self._apply_bookmark_markers()
+                if self.popup_kind == POPUP_BOOKMARKS:
+                    self.popup_hot = min(self.popup_hot, len(self.bookmarks) - 1)
+                    self.draw_popup()
+                self.dirty = True
+        elif action == A_MC_ADD_NEXT:
+            if self.has_tab():
+                host.sci_target(0)
+                var cnt = add_next_occurrence(scintilla.get_text())
+                if cnt > 0:
+                    self.status_msg = String(cnt) + self._tr(" occurrence(s) selected (Alt+J for next)")
+                else:
+                    self.status_msg = self._tr("No matching occurrence")
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_MC_DROP_LAST:
+            if self.has_tab():
+                host.sci_target(0)
+                var cnt = drop_last_occurrence()
+                self.status_msg = String(cnt) + self._tr(" caret(s) active")
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_MC_SELECT_ALL:
+            if self.has_tab():
+                host.sci_target(0)
+                var cnt = select_all_occurrences(scintilla.get_text())
+                self.status_msg = self._tr("Selected all ") + String(cnt) + self._tr(" occurrence(s)")
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_TODO_REFRESH:
+            self._refresh_todos()
+            self.panel_open = True
+            self.bottom_tab = BOT_TODO
+            self.settings.panel_open = True
+            self.settings.bottom_tab = BOT_TODO
+            self.status_msg = String(len(self.todos)) + self._tr(" TODO item(s) found")
+            self.dirty = True
+        elif action == A_TODO_FILTER:
+            self.todo_filter = clamp_int(arg, 0, 2)
+            self.todo_scroll = 0
+            self.dirty = True
+        elif action == A_TODO_PICK:
+            if arg >= 0 and arg < len(self.todos):
+                var td = self.todos[arg].copy()
+                if host.fs_exists(td.path):
+                    self._push_nav()
+                    self.open_path(td.path)
+                    host.sci_goto(max(0, td.line - 1), max(0, td.col - 1))
+                    host.sci_focus()
+                    self.status_msg = td.tag + self._tr(" at ") + file_name(td.path) + ":" + String(td.line)
+                    self.dirty = True
+        elif action == A_PALETTE_SCOPE:
+            self.palette_scope = clamp_int(arg, 0, 3)
+            self._palette_refresh()
+        elif action == A_TREE_NEW_FILE:
+            var base_dir = self.project.root
+            if arg >= 0 and arg < len(self.project.rows):
+                var r = self.project.rows[arg].copy()
+                base_dir = r.path if r.is_dir else dir_name(r.path)
+            if base_dir.byte_length() > 0:
+                self._open_file_input(1, base_dir, "")
+        elif action == A_TREE_NEW_DIR:
+            var base_dir = self.project.root
+            if arg >= 0 and arg < len(self.project.rows):
+                var r = self.project.rows[arg].copy()
+                base_dir = r.path if r.is_dir else dir_name(r.path)
+            if base_dir.byte_length() > 0:
+                self._open_file_input(2, base_dir, "")
+        elif action == A_TREE_RENAME:
+            if arg >= 0 and arg < len(self.project.rows):
+                var r = self.project.rows[arg].copy()
+                self._open_file_input(3, r.path, r.name)
+        elif action == A_TREE_DELETE:
+            if arg >= 0 and arg < len(self.project.rows):
+                var r = self.project.rows[arg].copy()
+                self._delete_tree_target(r.path, r.is_dir)
+        elif action == A_TREE_COPY_PATH:
+            if arg >= 0 and arg < len(self.project.rows):
+                host.clipboard_set(self.project.rows[arg].path)
+                self.status_msg = self._tr("Copied path: ") + self.project.rows[arg].name
+                self.dirty = True
+        elif action == A_TREE_REVEAL:
+            if arg >= 0 and arg < len(self.project.rows):
+                host.reveal_in_explorer(self.project.rows[arg].path)
+        elif action == A_FILE_INPUT_APPLY:
+            self._apply_file_input()
+        elif action == A_FILE_INPUT_CLOSE:
+            self.close_popup()
+        elif action == A_FILE_INPUT_FIELD:
+            self.dirty = True
+        elif action == A_TAB_CLOSE_OTHERS:
+            if arg >= 0 and arg < len(self.tabs):
+                var keep_path = self.tabs[arg].path
+                var keep_name = self.tabs[arg].name
+                for k in range(len(self.tabs) - 1, -1, -1):
+                    if k == arg:
+                        continue
+                    var same = (keep_path.byte_length() > 0 and path_eq(self.tabs[k].path, keep_path)) or (keep_path.byte_length() == 0 and self.tabs[k].name == keep_name)
+                    if not same:
+                        self.close_tab(k)
+        elif action == A_TAB_CLOSE_ALL:
+            while len(self.tabs) > 0:
+                var prev_n = len(self.tabs)
+                self.close_tab(len(self.tabs) - 1)
+                if len(self.tabs) == prev_n:
+                    break
+        elif action == A_TAB_COPY_PATH:
+            if arg >= 0 and arg < len(self.tabs) and self.tabs[arg].path.byte_length() > 0:
+                host.clipboard_set(self.tabs[arg].path)
+                self.status_msg = self._tr("Copied path: ") + self.tabs[arg].name
+                self.dirty = True
+        elif action == A_TAB_REVEAL:
+            if arg >= 0 and arg < len(self.tabs) and self.tabs[arg].path.byte_length() > 0:
+                host.reveal_in_explorer(self.tabs[arg].path)
+        elif action == A_GIT_SHOW_DIFF:
+            if arg == -2 and self.git_log_sel >= 0 and self.git_log_sel < len(self.git.commits):
+                var cm = self.git.commits[self.git_log_sel].copy()
+                var d = git_commit_diff(self.project.root, cm.hash, "")
+                self._open_diff_viewer(self._tr("Commit ") + cm.short_hash + " — " + cm.subject, d)
+            elif arg >= 0 and arg < len(self.git.files):
+                var rel = self.git.files[arg].path
+                var d = git_diff(self.project.root, rel)
+                self._open_diff_viewer(self._tr("Diff — ") + rel, d)
+            elif self.git_sel >= 0 and self.git_sel < len(self.git.files) and arg != -1:
+                var rel = self.git.files[self.git_sel].path
+                var d = git_diff(self.project.root, rel)
+                self._open_diff_viewer(self._tr("Diff — ") + rel, d)
+            elif self.has_tab() and self.tabs[self.active].path.byte_length() > 0 and self.git.is_repo:
+                var p = self.tabs[self.active].path
+                var rel = p
+                if self.git.repo_root.byte_length() > 0 and p.byte_length() > self.git.repo_root.byte_length() + 1:
+                    rel = substr(p, self.git.repo_root.byte_length() + 1, p.byte_length())
+                var d = git_diff(self.project.root, rel)
+                self._open_diff_viewer(self._tr("Diff — ") + file_name(p), d)
+            else:
+                self.status_msg = self._tr("Select a modified file to view diff")
+                self.dirty = True
+        elif action == A_DIFF_CLOSE:
+            self.close_popup()
 
     def _run_search(mut self) -> None:
         var q = str_strip(self.search_text)
@@ -4322,15 +5540,15 @@ struct App(Movable):
             return
         if self.project.root.byte_length() == 0:
             self.search_matches = List[Match]()
-            self.search_msg = "Open a folder to search"
+            self.search_msg = self._tr("Open a folder to search")
             self.dirty = True
             return
         self.search_matches = search_project(self.project.root, q, self.search_case)
         self.search_scroll = 0
         self.search_msg = (
-            "No matches for \"" + q + "\""
+            self._tr("No matches for \"") + q + "\""
             if len(self.search_matches) == 0
-            else String(len(self.search_matches)) + " match(es) in " + self.project.name()
+            else String(len(self.search_matches)) + self._tr(" match(es) in ") + self.project.name()
         )
         self.dirty = True
 
@@ -4343,12 +5561,12 @@ struct App(Movable):
         self.tabs[self.active].eol = nxt
         self.tabs[self.active].dirty = True
         self._update_title()
-        self.status_msg = "Line endings: " + eol_label(nxt)
+        self.status_msg = self._tr("Line endings: ") + eol_label(nxt)
         self.dirty = True
 
     def _open_goto(mut self) -> None:
         if not self.has_tab():
-            self.status_msg = "Open a file first"
+            self.status_msg = self._tr("Open a file first")
             self.dirty = True
             return
         if self.popup_kind > 0:
@@ -4367,28 +5585,18 @@ struct App(Movable):
         self.dirty = True
 
     def _apply_goto(mut self) -> None:
-        var s = str_strip(self.goto_text)
-        var n = 0
-        var ok = s.byte_length() > 0
-        if ok:
-            for k in range(s.byte_length()):
-                var ch = Int(s.unsafe_ptr()[k])
-                if ch < 48 or ch > 57:
-                    ok = False
-                    break
-                n = n * 10 + (ch - 48)
-        if not ok or n < 1:
-            self.goto_msg = "Enter a valid line number"
+        var loc = parse_location(str_strip(self.goto_text))
+        if loc[0] == 0:
+            self.goto_msg = self._tr("Use line or line:column")
             self.draw_popup()
             return
-        var total = scintilla.get_line_count()
-        if n > total:
-            n = total
+        var line = min(loc[0], scintilla.get_line_count())
+        self._push_nav()
         self.close_popup()
-        host.sci_goto_line(n)
+        scintilla.goto_pos(scintilla.find_column(line - 1, loc[1] - 1))
         host.sci_focus()
-        self.status_msg = "Line " + String(n)
         self._poll_caret()
+        self.status_msg = self._tr("Line ") + String(line) + ":" + String(self.tabs[self.active].col)
         self.dirty = True
 
     def _request_quit(mut self) -> None:
@@ -4400,8 +5608,8 @@ struct App(Movable):
                 any_dirty = True
         if any_dirty:
             var r = host.confirm(
-                "Unsaved changes",
-                "You have unsaved changes.\n\nYes = save all and exit\nNo = discard and exit\nCancel = keep working",
+                self._tr("Unsaved changes"),
+                self._tr("You have unsaved changes.\n\nYes = save all and exit\nNo = discard and exit\nCancel = keep working"),
             )
             if r < 0:
                 return
@@ -4433,19 +5641,40 @@ struct App(Movable):
 
     # --------------------------------------------------------------- input
 
+    def _cursor_for_action(self, a: Int) -> Int:
+        if a == A_DRAG_SIDEBAR:
+            return host.CURSOR_SIZEWE
+        if a == A_DRAG_PANEL:
+            return host.CURSOR_SIZENS
+        if (
+            a == A_FIND_FIELD
+            or a == A_REPL_FIELD
+            or a == A_SEARCH_FIELD
+            or a == A_TERM_FIELD
+            or a == A_GIT_MSG_FIELD
+            or a == A_GIT_LOG_FILTER
+            or a == A_WEL_FILTER
+            or a == A_PALETTE_FIELD
+            or a == A_GIT_POPUP_SEARCH
+            or a == A_SET_SEARCH
+            or a == A_DLG_ACCENT_FIELD
+            or a == A_DLG_FIELD_SDK
+            or a == A_DLG_FIELD_FONT
+            or a == A_GOTO_FIELD
+            or a == A_CLONE_FIELD
+            or a == A_RENAME_FIELD
+            or a == A_FILE_INPUT_FIELD
+        ):
+            return host.CURSOR_IBEAM
+        if a == A_GITHUB:
+            return host.CURSOR_HAND
+        return host.CURSOR_ARROW
+
     def _set_hover_cursor(self) -> None:
-        if self.hot < 0:
+        if self.hot < 0 or self.hot >= len(self.hits):
             host.set_cursor(host.CURSOR_ARROW)
             return
-        var a = self.hits[self.hot].action
-        if a == A_DRAG_SIDEBAR:
-            host.set_cursor(host.CURSOR_SIZEWE)
-        elif a == A_DRAG_PANEL:
-            host.set_cursor(host.CURSOR_SIZENS)
-        elif a == A_VSCROLL_THUMB or a == A_HSCROLL_THUMB or a == A_VSCROLL_TRACK or a == A_HSCROLL_TRACK:
-            host.set_cursor(host.CURSOR_ARROW)
-        else:
-            host.set_cursor(host.CURSOR_HAND)
+        host.set_cursor(self._cursor_for_action(self.hits[self.hot].action))
 
     def _check_external_changes(mut self) -> None:
         var now = host.time_ms()
@@ -4462,12 +5691,12 @@ struct App(Movable):
         if mt == 0 or mt == self.tabs[idx].mtime:
             return
         if self.tabs[idx].dirty:
-            self.status_msg = self.tabs[idx].name + " changed on disk (unsaved edits kept — Ctrl+S to resolve)"
+            self.status_msg = self.tabs[idx].name + self._tr(" changed on disk (unsaved edits kept — Ctrl+S to resolve)")
             self.dirty = True
             return
         self.tabs[idx].mtime = mt
         if host.fs_is_binary(path) != 0:
-            self.status_msg = "Skipped reload of " + self.tabs[idx].name + " (binary or UTF-16)"
+            self.status_msg = self._tr("Skipped reload of ") + self.tabs[idx].name + self._tr(" (binary or UTF-16)")
             self.dirty = True
             return
         var text = strip_bom(host.fs_read(path))
@@ -4476,7 +5705,7 @@ struct App(Movable):
         scintilla.set_text(text)
         scintilla.set_eol_mode(self.tabs[idx].eol)
         self.refresh_lex()
-        self.status_msg = self.tabs[idx].name + " reloaded from disk"
+        self.status_msg = self.tabs[idx].name + self._tr(" reloaded from disk")
         self.dirty = True
 
     def _tab_drag_begin(mut self, x: Int, idx: Int) -> None:
@@ -4592,6 +5821,8 @@ struct App(Movable):
                     self.git_log_scroll = max(0, self.git_log_scroll + step)
             elif self.bottom_tab == BOT_EMIT:
                 self.emit_scroll = max(0, self.emit_scroll + step)
+            elif self.bottom_tab == BOT_TODO:
+                self.todo_scroll = max(0, self.todo_scroll + step)
             self.dirty = True
 
     def _main_mouse_down(mut self, x: Int, y: Int, btn: Int) -> None:
@@ -4599,9 +5830,32 @@ struct App(Movable):
         self.my = y
         if self.popup_kind == POPUP_COMPLETE or self.popup_kind == POPUP_HOVER or self.popup_kind == POPUP_SIG:
             self.close_popup()
+        if btn == 2:
+            # Middle-click on Editor Tab closes it (PyCharm standard)
+            var midx = find_hit(self.hits, x, y)
+            if midx >= 0 and (self.hits[midx].action == A_TAB or self.hits[midx].action == A_TAB_CLOSE):
+                self.close_tab(self.hits[midx].arg)
+            return
         if btn == 1:
             if self.has_tab() and x >= self.sci_x and x < self.sci_x + self.sci_w + VSCROLL_W and y >= self.sci_y and y < self.sci_y + self.sci_h:
                 self.open_editor_context_menu(x, y)
+                return
+            var ridx = find_hit(self.hits, x, y)
+            if ridx >= 0:
+                var rh = self.hits[ridx].copy()
+                if rh.action == A_TREE:
+                    self.ctx_tree_idx = rh.arg
+                    self.open_context_menu_kind(21, x, y)
+                    return
+                if rh.action == A_TAB or rh.action == A_TAB_CLOSE:
+                    self.ctx_tab_idx = rh.arg
+                    self.open_context_menu_kind(22, x, y)
+                    return
+            # Right-click empty space in Project tree sidebar -> New File / New Dir
+            var ed_x = STRIPE_W + (self.sidebar_w if (self.sidebar_open and self.w >= 760) else 0)
+            if self.sidebar_open and self.left_tab == LEFT_PROJECT and x >= STRIPE_W and x < ed_x and y >= HEADER_H + TABBAR_H:
+                self.ctx_tree_idx = -1
+                self.open_context_menu_kind(21, x, y)
             return
         if btn != 0:
             return
@@ -4673,6 +5927,7 @@ struct App(Movable):
         self.popup_mx = x
         self.popup_my = y
         if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG or self.popup_kind == POPUP_PROJECTS or self.popup_kind == POPUP_THEME:
+            host.set_cursor(host.CURSOR_ARROW)
             if self.popup_kind == POPUP_MENU and self.menu_strip_open and y < 0:
                 var main_x = self.popup_x + x
                 var main_y = self.popup_y + y
@@ -4690,20 +5945,36 @@ struct App(Movable):
             if idx != self.popup_hot:
                 self.popup_hot = idx
                 self.draw_popup()
-        elif self.popup_kind == POPUP_COMPLETE or self.popup_kind == POPUP_PALETTE:
+        elif self.popup_kind == POPUP_COMPLETE or self.popup_kind == POPUP_PALETTE or self.popup_kind == POPUP_STRUCTURE or self.popup_kind == POPUP_INTENTIONS or self.popup_kind == POPUP_BOOKMARKS:
             var idx = find_hit(self.popup_hits, x, y)
+            host.set_cursor(self._cursor_for_action(self.popup_hits[idx].action) if idx >= 0 else host.CURSOR_ARROW)
             if idx >= 0:
                 var h = self.popup_hits[idx].copy()
-                if (h.action == A_COMPLETE_PICK or h.action == A_PALETTE_PICK) and h.arg != self.popup_hot:
+                if (
+                    h.action == A_COMPLETE_PICK
+                    or h.action == A_PALETTE_PICK
+                    or h.action == A_STRUCT_POPUP_PICK
+                    or h.action == A_INTENTION_PICK
+                    or h.action == A_BOOKMARK_PICK
+                ) and h.arg != self.popup_hot:
                     self.popup_hot = h.arg
                     self.draw_popup()
-        elif self.popup_kind == POPUP_HOVER or self.popup_kind == POPUP_SIG:
+        elif self.popup_kind == POPUP_HOVER:
+            self.hover_in_popup = True
+            self.hover_hide_at_ms = 0
+            host.set_cursor(host.CURSOR_ARROW)
+            return
+        elif self.popup_kind == POPUP_SIG:
+            host.set_cursor(host.CURSOR_ARROW)
             return
         elif self.popup_kind >= POPUP_SETTINGS:
             var idx = find_hit(self.popup_hits, x, y)
+            host.set_cursor(self._cursor_for_action(self.popup_hits[idx].action) if idx >= 0 else host.CURSOR_ARROW)
             if idx != self.popup_hot:
                 self.popup_hot = idx
                 self.draw_popup()
+        else:
+            host.set_cursor(host.CURSOR_ARROW)
 
     def _popup_mouse_down(mut self, x: Int, y: Int, btn: Int) -> None:
         if btn != 0 or self.popup_kind == 0:
@@ -4770,6 +6041,10 @@ struct App(Movable):
         if self.popup_kind == POPUP_PALETTE:
             if vk == host.VK_ESCAPE:
                 self.close_popup()
+            elif vk == host.VK_TAB:
+                var step = 3 if (mods & host.MOD_SHIFT) != 0 else 1
+                self.palette_scope = (self.palette_scope + step) % 4
+                self._palette_refresh()
             elif vk == host.VK_UP:
                 if len(self.palette_items) > 0:
                     self.popup_hot = (self.popup_hot - 1 + len(self.palette_items)) % len(self.palette_items)
@@ -4783,6 +6058,86 @@ struct App(Movable):
             elif vk == host.VK_BACK:
                 self.palette_query = utf8_pop(self.palette_query)
                 self._palette_refresh()
+            return
+        if self.popup_kind == POPUP_STRUCTURE:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_UP:
+                if len(self.struct_filtered) > 0:
+                    self.popup_hot = (self.popup_hot - 1 + len(self.struct_filtered)) % len(self.struct_filtered)
+                    self.draw_popup()
+            elif vk == host.VK_DOWN:
+                if len(self.struct_filtered) > 0:
+                    self.popup_hot = (self.popup_hot + 1) % len(self.struct_filtered)
+                    self.draw_popup()
+            elif vk == host.VK_RETURN:
+                self._structure_pick(self.popup_hot)
+            elif vk == host.VK_BACK:
+                self.struct_query = utf8_pop(self.struct_query)
+                self._structure_refilter()
+                self.draw_popup()
+            return
+        if self.popup_kind == POPUP_INTENTIONS:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_UP:
+                if len(self.intentions) > 0:
+                    self.popup_hot = (self.popup_hot - 1 + len(self.intentions)) % len(self.intentions)
+                    self.draw_popup()
+            elif vk == host.VK_DOWN:
+                if len(self.intentions) > 0:
+                    self.popup_hot = (self.popup_hot + 1) % len(self.intentions)
+                    self.draw_popup()
+            elif vk == host.VK_RETURN:
+                self._apply_intention(self.popup_hot)
+            return
+        if self.popup_kind == POPUP_BOOKMARKS:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_UP:
+                if len(self.bookmarks) > 0:
+                    self.popup_hot = (self.popup_hot - 1 + len(self.bookmarks)) % len(self.bookmarks)
+                    self.draw_popup()
+            elif vk == host.VK_DOWN:
+                if len(self.bookmarks) > 0:
+                    self.popup_hot = (self.popup_hot + 1) % len(self.bookmarks)
+                    self.draw_popup()
+            elif vk == host.VK_RETURN:
+                self._dispatch(A_BOOKMARK_PICK, self.popup_hot)
+            elif vk == host.VK_DELETE:
+                self._dispatch(A_BOOKMARK_DEL, self.popup_hot)
+            return
+        if self.popup_kind == POPUP_FILE_INPUT:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_RETURN:
+                self._apply_file_input()
+            elif vk == host.VK_BACK:
+                self.file_input_text = utf8_pop(self.file_input_text)
+                self.file_input_msg = ""
+                self.draw_popup()
+            return
+        if self.popup_kind == POPUP_DIFF:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_UP:
+                self.diff_scroll = max(0, self.diff_scroll - 3)
+                self.draw_popup()
+            elif vk == host.VK_DOWN:
+                self.diff_scroll += 3
+                self.draw_popup()
+            elif vk == host.VK_PRIOR:
+                self.diff_scroll = max(0, self.diff_scroll - 16)
+                self.draw_popup()
+            elif vk == host.VK_NEXT:
+                self.diff_scroll += 16
+                self.draw_popup()
+            return
+        if self.popup_kind == POPUP_OPEN_PROJECT:
+            if vk == host.VK_ESCAPE:
+                self._dispatch(A_OPEN_PROJ_CANCEL, 0)
+            elif vk == host.VK_RETURN:
+                self._dispatch(A_OPEN_PROJ_THIS, 0)
             return
         if self.popup_kind == POPUP_GOTO:
             if vk == host.VK_ESCAPE:
@@ -4858,6 +6213,18 @@ struct App(Movable):
                 self.palette_query = utf8_append(self.palette_query, cp)
                 self._palette_refresh()
             return
+        if self.popup_kind == POPUP_STRUCTURE:
+            if cp >= 32 and cp != 127:
+                self.struct_query = utf8_append(self.struct_query, cp)
+                self._structure_refilter()
+                self.draw_popup()
+            return
+        if self.popup_kind == POPUP_FILE_INPUT:
+            if cp >= 32 and cp != 127:
+                self.file_input_text = utf8_append(self.file_input_text, cp)
+                self.file_input_msg = ""
+                self.draw_popup()
+            return
         if self.popup_kind == 0 and self.term_focus and self.bottom_tab == BOT_TERMINAL:
             if cp >= 32 and cp != 127:
                 self.term_input = utf8_append(self.term_input, cp)
@@ -4887,7 +6254,7 @@ struct App(Movable):
                 self.draw_popup()
             return
         if self.popup_kind == POPUP_GOTO:
-            if cp >= 48 and cp <= 57:
+            if (cp >= 48 and cp <= 57) or cp == 58:
                 self.goto_text = utf8_append(self.goto_text, cp)
                 self.goto_msg = ""
                 self.draw_popup()
@@ -4971,10 +6338,7 @@ struct App(Movable):
             self.close_popup()
             if vk == host.VK_ESCAPE:
                 return
-        if self.popup_kind >= POPUP_SETTINGS:
-            self._dialog_key(vk, mods)
-            return
-        if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG or self.popup_kind == POPUP_PROJECTS:
+        if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG or self.popup_kind == POPUP_PROJECTS or self.popup_kind == POPUP_THEME:
             if vk == host.VK_ESCAPE:
                 self.close_popup()
             elif vk == host.VK_UP:
@@ -4988,6 +6352,9 @@ struct App(Movable):
                         var arg = self.popup_items[self.popup_hot].arg
                         self.close_popup()
                         self._dispatch(act, arg)
+            return
+        if self.popup_kind >= POPUP_SETTINGS:
+            self._dialog_key(vk, mods)
             return
         var ctrl = (mods & host.MOD_CTRL) != 0
         var shift = (mods & host.MOD_SHIFT) != 0
@@ -5098,7 +6465,9 @@ struct App(Movable):
                 self._find_next(not shift)
                 return
 
-        if vk == host.VK_F5:
+        if vk == host.VK_DOUBLE_SHIFT:
+            self._dispatch(A_PALETTE_OPEN, 0)
+        elif vk == host.VK_F5:
             self._dispatch(A_RUN, 0)
         elif vk == host.VK_F6:
             self._dispatch(A_RUN_EXE, 0)
@@ -5106,10 +6475,23 @@ struct App(Movable):
             self._dispatch(A_STOP, 0)
         elif vk == host.VK_F1:
             self._dispatch(A_ABOUT, 0)
-        elif vk == 123:  # F12
-            self._dispatch(A_FIND_USAGES if shift else A_GOTO_DEF, 0)
+        elif vk == host.VK_F11:
+            self._dispatch(A_BOOKMARK_POPUP if shift else A_BOOKMARK_TOGGLE, 0)
+        elif vk == host.VK_F12:  # F12 / Shift+F12 / Ctrl+F12
+            if ctrl:
+                self._dispatch(A_STRUCT_POPUP, 0)
+            else:
+                self._dispatch(A_FIND_USAGES if shift else A_GOTO_DEF, 0)
         elif vk == 113:  # F2
             self._dispatch(A_RENAME_OPEN, 0)
+        elif ctrl and alt and vk == host.VK_LEFT:
+            self._dispatch(A_NAV_BACK, 0)
+        elif ctrl and alt and vk == host.VK_RIGHT:
+            self._dispatch(A_NAV_FORWARD, 0)
+        elif ctrl and alt and shift and vk == 74:  # Ctrl+Alt+Shift+J -> Select All Occurrences
+            self._dispatch(A_MC_SELECT_ALL, 0)
+        elif alt and vk == 74:  # Alt+J / Alt+Shift+J -> Multi-cursor Add/Drop Occurrence
+            self._dispatch(A_MC_DROP_LAST if shift else A_MC_ADD_NEXT, 0)
         elif alt and vk == host.VK_RETURN:
             self._dispatch(A_QUICK_FIX, 0)
         elif alt and vk == host.VK_UP:
@@ -5118,6 +6500,8 @@ struct App(Movable):
             self._dispatch(A_MOVE_DOWN, 0)
         elif ctrl and alt and vk == 76:  # Ctrl+Alt+L
             self._dispatch(A_FORMAT_DOC, 0)
+        elif ctrl and alt and vk == 79:  # Ctrl+Alt+O -> Optimize Imports
+            self._dispatch(A_OPTIMIZE_IMPORTS, 0)
         elif ctrl and alt and vk == 83:  # Ctrl+Alt+S (PyCharm Settings shortcut!)
             self._dispatch(A_SETTINGS, 0)
         elif ctrl and shift and (vk == 65 or vk == 73):  # Ctrl+Shift+A / I
@@ -5196,20 +6580,33 @@ struct App(Movable):
         if not self.has_tab():
             return
         if code == host.SCIN_CHARADDED:
+            if self.popup_kind == POPUP_HOVER:
+                self.close_popup()
             self.tabs[self.active].dirty = True
             if not self.autoclose_busy:
                 self._autoclose_after_char(b, c)
-                self._sig_after_char(b)
-                self._complete_auto_after_char(b, c)
+                if self._has_language_tools():
+                    self._sig_after_char(b)
+                    self._complete_auto_after_char(b, c)
             self.refresh_lex()
             self._update_title()
             self.dirty = True
         elif code == host.SCIN_DWELLSTART:
-            if b >= 0:
+            if b >= 0 and self._has_language_tools():
                 self._show_hover_at(b, sx, sy, True)
         elif code == host.SCIN_DWELLEND:
-            if self.popup_kind == POPUP_HOVER:
-                self.close_popup()
+            if self.popup_kind == POPUP_HOVER and self.hover_from_mouse and not self.hover_in_popup:
+                var dx = sx - self.hover_anchor_x
+                var dy = sy - self.hover_anchor_y
+                if dx < 0:
+                    dx = -dx
+                if dy < 0:
+                    dy = -dy
+                # Ignore tiny hand jitter over the same symbol; otherwise give 550ms grace to move into popup.
+                if (sx > 0 or sy > 0) and dx <= 14 and dy <= 10:
+                    pass
+                elif self.hover_hide_at_ms == 0:
+                    self.hover_hide_at_ms = host.time_ms() + 550
         elif code == host.SCIN_SAVEPOINTREACHED:
             self.tabs[self.active].dirty = False
             self._update_title()
@@ -5237,7 +6634,13 @@ struct App(Movable):
                 scintilla.toggle_fold(scintilla.line_from_position(b))
                 self.dirty = True
             elif c == 1:
-                self.run_current()
+                var ln0 = scintilla.line_from_position(b)
+                if scintilla.has_run_marker(ln0):
+                    self.run_current()
+                else:
+                    self._toggle_bookmark_at(ln0 + 1)
+        elif code == host.SCIN_CTRL_CLICK:
+            self._goto_definition()
 
     def _on_event(mut self, ev: List[Int32]) -> None:
         var t = Int(ev[0])
@@ -5246,9 +6649,9 @@ struct App(Movable):
                 self.welcome_mx = Int(ev[1])
                 self.welcome_my = Int(ev[2])
                 var wi = find_hit(self.welcome_hits, self.welcome_mx, self.welcome_my)
+                host.set_cursor(self._cursor_for_action(self.welcome_hits[wi].action) if wi >= 0 else host.CURSOR_ARROW)
                 if wi != self.welcome_hot:
                     self.welcome_hot = wi
-                    host.set_cursor(host.CURSOR_HAND if wi >= 0 else host.CURSOR_ARROW)
                     self._draw_welcome()
             elif t == host.EV_MOUSE_DOWN:
                 self._welcome_mouse_down(Int(ev[1]), Int(ev[2]), Int(ev[3]))
@@ -5280,8 +6683,8 @@ struct App(Movable):
                     var idx = find_hit(self.hits, self.mx, self.my)
                     if idx != self.hot:
                         self.hot = idx
-                        self._set_hover_cursor()
                         self.dirty = True
+                    self._set_hover_cursor()
         elif t == host.EV_MOUSE_DOWN:
             if Int(ev[7]) == 1:
                 self._popup_mouse_down(Int(ev[1]), Int(ev[2]), Int(ev[3]))
@@ -5290,10 +6693,14 @@ struct App(Movable):
         elif t == host.EV_MOUSE_UP:
             if self.drag != 0:
                 self.drag = 0
+                self.hot = find_hit(self.hits, self.mx, self.my)
+                self._set_hover_cursor()
                 self.dirty = True
             if self.tab_drag_active:
                 self.tab_drag_active = False
                 self.tab_drag_idx = -1
+                self.hot = find_hit(self.hits, self.mx, self.my)
+                self._set_hover_cursor()
                 self.dirty = True
         elif t == host.EV_MOUSE_WHEEL:
             if Int(ev[7]) == 0:
@@ -5302,8 +6709,16 @@ struct App(Movable):
                 var delta = Int(ev[3])
                 self.git_popup_scroll = max(0, self.git_popup_scroll + (-2 if delta > 0 else 2))
                 self.draw_popup()
+            elif Int(ev[7]) == 1 and self.popup_kind == POPUP_DIFF:
+                var delta = Int(ev[3])
+                self.diff_scroll = max(0, self.diff_scroll + (-4 if delta > 0 else 4))
+                self.draw_popup()
         elif t == host.EV_MOUSE_LEAVE:
-            if self.hot >= 0:
+            if Int(ev[7]) == 1:
+                if self.popup_kind == POPUP_HOVER and self.hover_from_mouse:
+                    self.hover_in_popup = False
+                    self.hover_hide_at_ms = host.time_ms() + 350
+            elif self.hot >= 0:
                 self.hot = -1
                 host.set_cursor(host.CURSOR_ARROW)
                 self.dirty = True
@@ -5336,6 +6751,9 @@ struct App(Movable):
                 or self.popup_kind == POPUP_COMPLETE
                 or self.popup_kind == POPUP_HOVER
                 or self.popup_kind == POPUP_SIG
+                or self.popup_kind == POPUP_INTENTIONS
+                or self.popup_kind == POPUP_STRUCTURE
+                or self.popup_kind == POPUP_BOOKMARKS
             ):
                 self.close_popup()
         elif t == host.EV_QUIT:
@@ -5369,7 +6787,13 @@ struct App(Movable):
                     self._update_braces()
                     self._update_word_highlights()
                 if self._poll_scroll():
+                    if self.popup_kind == POPUP_HOVER:
+                        self.close_popup()
                     self.dirty = True
+            if self.popup_kind == POPUP_HOVER and self.hover_hide_at_ms > 0 and not self.hover_in_popup:
+                if host.time_ms() >= self.hover_hide_at_ms:
+                    self.hover_hide_at_ms = 0
+                    self.close_popup()
             self._check_external_changes()
             self._autosave_recovery()
             self._term_poll()
@@ -5418,7 +6842,7 @@ struct App(Movable):
                 c.rect(x, y, w, h, 0x22FFFFFF, 6)
             var fg = th.accent_fg if enabled else th.text_dim
             if icon > 0:
-                icons.draw_icon(c, icon, x + 15, y + h // 2, 13, fg)
+                icons.draw_icon(c, icon, x + 15, y + h // 2, 15, fg)
                 c.text(label, x + 28, y, w - 34, h, 12.5, 600, fg, LEFT | VCENTER | ELLIPSIS)
             else:
                 c.text(label, x + 6, y, w - 12, h, 12.5, 600, fg, CENTER | VCENTER | ELLIPSIS)
@@ -5429,7 +6853,7 @@ struct App(Movable):
             if hov and enabled and kind == 3:
                 fg = th.stop_red
             if icon > 0:
-                icons.draw_icon(c, icon, x + 15, y + h // 2, 13, fg)
+                icons.draw_icon(c, icon, x + 15, y + h // 2, 15, fg)
                 c.text(label, x + 28, y, w - 34, h, 12.5, 500, fg, LEFT | VCENTER | ELLIPSIS)
             else:
                 c.text(label, x + 6, y, w - 12, h, 12.5, 500, fg, CENTER | VCENTER | ELLIPSIS)
@@ -5443,7 +6867,7 @@ struct App(Movable):
             c.rect(x, y, w, h, self.theme.accent_tint, 6)
         elif hov:
             c.rect(x, y, w, h, self.theme.hover, 6)
-        icons.draw_icon(c, icon, x + w // 2, y + h // 2, 14, color)
+        icons.draw_icon(c, icon, x + w // 2, y + h // 2, 16, color)
         self.hits.append(Hit(x, y, w, h, action, arg))
         host.header_exclude(x, y, w, h)
 
@@ -5564,7 +6988,7 @@ struct App(Movable):
         var fy = y + 7
         var fx = x + 10
         var fw = min(280, max(120, w - 340))
-        self._find_field(c, fx, fy, fw, row_h, A_FIND_FIELD, self.find_text.copy(), self.find_focus == 1, "Find in file")
+        self._find_field(c, fx, fy, fw, row_h, A_FIND_FIELD, self.find_text.copy(), self.find_focus == 1, self._tr("Find in file"))
         fx += fw + 6
         var case_hov = self._cur_hov(fx, fy, 30, row_h)
         c.rect(fx, fy, 30, row_h, th.accent_tint if self.find_case else (th.hover if case_hov else th.surface), 5)
@@ -5578,9 +7002,9 @@ struct App(Movable):
         c.text(".*", fx, fy, 30, row_h, 11.5, 600, th.accent if self.find_regex else th.text_soft, CENTER | VCENTER)
         self.hits.append(Hit(fx, fy, 30, row_h, A_FIND_REGEX, 0))
         fx += 36
-        self._btn(c, fx, fy, 56, row_h, A_FIND_PREV, 0, "Prev", 0, 0, True)
+        self._btn(c, fx, fy, 56, row_h, A_FIND_PREV, 0, self._tr("Prev"), 0, 0, True)
         fx += 60
-        self._btn(c, fx, fy, 56, row_h, A_FIND_NEXT, 0, "Next", 0, 0, True)
+        self._btn(c, fx, fy, 56, row_h, A_FIND_NEXT, 0, self._tr("Next"), 0, 0, True)
         fx += 64
         if self.find_msg.byte_length() > 0:
             c.text(self.find_msg, fx, fy, max(40, x + w - 40 - fx), row_h, 11.5, 500, th.warning, LEFT | VCENTER | ELLIPSIS)
@@ -5592,11 +7016,11 @@ struct App(Movable):
         if self.find_replace:
             var ry = fy + row_h + 4
             var rx = x + 10
-            self._find_field(c, rx, ry, fw, row_h, A_REPL_FIELD, self.repl_text.copy(), self.find_focus == 2, "Replace with")
+            self._find_field(c, rx, ry, fw, row_h, A_REPL_FIELD, self.repl_text.copy(), self.find_focus == 2, self._tr("Replace with"))
             rx += fw + 6
-            self._btn(c, rx, ry, 72, row_h, A_REPLACE_ONE, 0, "Replace", 0, 0, True)
-            rx += 76
-            self._btn(c, rx, ry, 58, row_h, A_REPLACE_ALL, 0, "All", 0, 0, True)
+            self._btn(c, rx, ry, 86, row_h, A_REPLACE_ONE, 0, self._tr("Replace"), 0, 0, True)
+            rx += 90
+            self._btn(c, rx, ry, 58, row_h, A_REPLACE_ALL, 0, self._tr("All"), 0, 0, True)
 
     def _draw_custom_scrollbars(mut self, c: Canvas, sx: Int, sy: Int, sw: Int, sh: Int) -> None:
         _ = self._poll_scroll()
@@ -5621,9 +7045,22 @@ struct App(Movable):
             c.rect(tx + 4, thumb_y, 6, thumb_h, tcol, 3)
             self.hits.append(Hit(tx, ty, VSCROLL_W, track_h, A_VSCROLL_TRACK, 0))
             self.hits.append(Hit(tx, thumb_y, VSCROLL_W, thumb_h, A_VSCROLL_THUMB, 0))
-        # Error stripe markers drawn on top of track (matching PyCharm!)
+        # Error, Git diff & Bookmark stripe markers drawn on top of track (matching PyCharm!)
         if self.has_tab() and self.vscroll_total > 0:
             var path = self.tabs[self.active].path
+            # Subtle Git change marks on left edge of scrollbar track
+            for i in range(len(self.git_gutter)):
+                var gm = self.git_gutter[i].copy()
+                var frac = Float32(min(gm.line0, self.vscroll_total - 1)) / Float32(max(1, self.vscroll_total))
+                var gy = ty + Int(frac * Float32(track_h - 4))
+                var gcol = th.success if gm.kind == GUTTER_ADD else (th.accent if gm.kind == GUTTER_MOD else th.error)
+                c.rect(tx + 1, gy, 3, 2, with_alpha(gcol, 175), 0)
+            # Bookmark markers (gold)
+            for i in range(len(self.bookmarks)):
+                if path_eq(self.bookmarks[i].path, path) and self.bookmarks[i].line >= 1:
+                    var frac = Float32(min(self.bookmarks[i].line - 1, self.vscroll_total - 1)) / Float32(max(1, self.vscroll_total))
+                    var by = ty + Int(frac * Float32(track_h - 4))
+                    c.rect(tx + 1, by, VSCROLL_W - 2, 2, th.warning, 1)
             var all_d = self._all_diags()
             for i in range(len(all_d)):
                 var d = all_d[i].copy()
@@ -5686,7 +7123,7 @@ struct App(Movable):
         var min_hov = self._cur_hov(win_x, 0, cap_w, HEADER_H)
         if min_hov:
             c.rect(win_x, 0, cap_w, HEADER_H, th.hover, 0)
-        icons.draw_icon(c, icons.ICON_MIN, win_x + cap_w // 2, hdr_cy, 11, th.text_soft)
+        icons.draw_icon(c, icons.ICON_MIN, win_x + cap_w // 2, hdr_cy, 15, th.text_soft)
         self.hits.append(Hit(win_x, 0, cap_w, HEADER_H, A_WIN_MIN, 0))
         host.header_exclude(win_x, 0, cap_w, HEADER_H)
 
@@ -5695,7 +7132,7 @@ struct App(Movable):
             c.rect(win_x + cap_w, 0, cap_w, HEADER_H, th.hover, 0)
         icons.draw_icon(
             c, icons.ICON_RESTORE if host.window_is_maximized() else icons.ICON_MAX,
-            win_x + cap_w + cap_w // 2, hdr_cy, 11, th.text_soft
+            win_x + cap_w + cap_w // 2, hdr_cy, 15, th.text_soft
         )
         self.hits.append(Hit(win_x + cap_w, 0, cap_w, HEADER_H, A_WIN_MAX, 0))
         host.header_exclude(win_x + cap_w, 0, cap_w, HEADER_H)
@@ -5703,7 +7140,7 @@ struct App(Movable):
         var cls_hov = self._cur_hov(win_x + cap_w * 2, 0, cap_w, HEADER_H)
         if cls_hov:
             c.rect(win_x + cap_w * 2, 0, cap_w, HEADER_H, 0xFFC42B1C, 0)
-        icons.draw_icon(c, icons.ICON_CLOSE, win_x + cap_w * 2 + cap_w // 2, hdr_cy, 11, 0xFFFFFFFF if cls_hov else th.text_soft)
+        icons.draw_icon(c, icons.ICON_CLOSE, win_x + cap_w * 2 + cap_w // 2, hdr_cy, 15, 0xFFFFFFFF if cls_hov else th.text_soft)
         self.hits.append(Hit(win_x + cap_w * 2, 0, cap_w, HEADER_H, A_WIN_CLOSE, 0))
         host.header_exclude(win_x + cap_w * 2, 0, cap_w, HEADER_H)
 
@@ -5717,17 +7154,17 @@ struct App(Movable):
         if self.menu_strip_open:
             # PyCharm Inline Expanded Menu Bar (replaces Project/Branch/Run inside the 38px header!)
             var mlabels = List[String]()
-            mlabels.append("File")
-            mlabels.append("Edit")
-            mlabels.append("View")
-            mlabels.append("Navigate")
-            mlabels.append("Code")
-            mlabels.append("Refactor")
-            mlabels.append("Run")
-            mlabels.append("Tools")
+            mlabels.append(self._tr("File"))
+            mlabels.append(self._tr("Edit"))
+            mlabels.append(self._tr("View"))
+            mlabels.append(self._tr("Navigate"))
+            mlabels.append(self._tr("Code"))
+            mlabels.append(self._tr("Refactor"))
+            mlabels.append(self._tr("Run"))
+            mlabels.append(self._tr("Tools"))
             mlabels.append("Git")
-            mlabels.append("Window")
-            mlabels.append("Help")
+            mlabels.append(self._tr("Window"))
+            mlabels.append(self._tr("Help"))
             var mx0 = hx + 2
             var max_mx = rx - 8
             for mi in range(len(mlabels)):
@@ -5748,7 +7185,7 @@ struct App(Movable):
             # Compact PyCharm New UI Header: Hamburger -> Project Switcher -> Git Branch -> Run Cluster
             self._hdr_icon_btn(c, hx, 5, 28, 28, icons.ICON_MENU, th.text_soft, A_HAMBURGER, 0, False)
             hx += 34
-            var pname = self.project.name() if self.project.root.byte_length() > 0 else "No Project"
+            var pname = self.project.name() if self.project.root.byte_length() > 0 else self._tr("No Project")
             var ptw = min(180, c.text_w(pname, 12.5, 500))
             var pw = 30 + ptw + 20
             var phov = self._cur_hov(hx, 5, pw, 28)
@@ -5774,7 +7211,7 @@ struct App(Movable):
                         c.outline(hx, 5, gw, 28, with_alpha(th.accent, 110), 6)
                     elif ghov:
                         c.rect(hx, 5, gw, 28, th.hover, 6)
-                    icons.draw_icon(c, icons.ICON_GIT, hx + 12, hdr_cy, 13, th.accent if gopen else th.text_soft)
+                    icons.draw_icon(c, icons.ICON_GIT, hx + 12, hdr_cy, 15, th.accent if gopen else th.text_soft)
                     c.text(bname, hx + 23, 5, btw + 2, 28, 12.0, 500 if gopen else 400, th.text, LEFT | VCENTER | ELLIPSIS)
                     if len(self.git.files) > 0:
                         c.circle(hx + 23 + btw + 6, hdr_cy, 2, th.accent)
@@ -5794,7 +7231,7 @@ struct App(Movable):
             rx -= 30
             self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_RUN_HOLLOW, th.run_green if not running else th.text_dim, A_RUN, 0, False)
             rx -= 6
-            var cfg_txt = "Current File" if self.settings.config == 0 else "Release"
+            var cfg_txt = self._tr("Current File") if self.settings.config == 0 else "Release"
             var cfg_tw = c.text_w(cfg_txt, 12.0, 500)
             var cfg_w = cfg_tw + 26
             var cfg_x = rx - cfg_w
@@ -5838,7 +7275,7 @@ struct App(Movable):
 
         # Left Stripe TOP group (exact PyCharm 2025 order: Project, Commit, Git, Structure, More)
         var lt_icons = List[Int]()
-        lt_icons.append(icons.ICON_FOLDER)
+        lt_icons.append(icons.ICON_FILES)
         lt_icons.append(icons.ICON_COMMIT)
         lt_icons.append(icons.ICON_GIT)
         lt_icons.append(icons.ICON_STRUCTURE)
@@ -5945,7 +7382,7 @@ struct App(Movable):
             c.rect(sx0, body_top, side_w, upper_h, th.panel)
             c.line(sx0 + side_w - 1, body_top, sx0 + side_w - 1, upper_bottom, th.border)
             # 38px Header — aligns TO THE PIXEL with Editor Tab Bar!
-            var stitle = "Project" if self.left_tab == LEFT_PROJECT else ("Commit" if self.left_tab == LEFT_GIT else "Structure")
+            var stitle = self._tr("Project") if self.left_tab == LEFT_PROJECT else (self._tr("Commit") if self.left_tab == LEFT_GIT else self._tr("Structure"))
             var stw = c.text_w(stitle, 12.5, 600)
             var v_hov = self._cur_hov(sx0 + 10, body_top + 6, stw + 24, 26)
             if v_hov:
@@ -5954,41 +7391,47 @@ struct App(Movable):
             icons.draw_icon(c, icons.ICON_CHEV_DOWN, sx0 + 16 + stw + 9, body_top + TABBAR_H // 2, 9, th.text_soft)
             self.hits.append(Hit(sx0 + 10, body_top + 6, stw + 24, 26, A_PROJECT_VIEW_POPUP, sx0 + 10))
             if self.left_tab == LEFT_PROJECT:
+                if self.project.root.byte_length() > 0:
+                    var nbx = sx0 + side_w - 100
+                    if self._cur_hov(nbx, body_top + 8, 22, 22):
+                        c.rect(nbx, body_top + 8, 22, 22, th.hover, 5)
+                    icons.draw_icon(c, icons.ICON_PLUS, nbx + 11, body_top + 19, 15, th.text_soft)
+                    self.hits.append(Hit(nbx, body_top + 8, 22, 22, A_TREE_NEW_FILE, -1))
                 var obx = sx0 + side_w - 76
                 if self._cur_hov(obx, body_top + 8, 22, 22):
                     c.rect(obx, body_top + 8, 22, 22, th.hover, 5)
-                icons.draw_icon(c, icons.ICON_OPEN, obx + 11, body_top + 19, 13, th.text_soft)
+                icons.draw_icon(c, icons.ICON_OPEN, obx + 11, body_top + 19, 15, th.text_soft)
                 self.hits.append(Hit(obx, body_top + 8, 22, 22, A_OPEN_FOLDER, 0))
                 var rbx = sx0 + side_w - 52
                 if self._cur_hov(rbx, body_top + 8, 22, 22):
                     c.rect(rbx, body_top + 8, 22, 22, th.hover, 5)
-                icons.draw_icon(c, icons.ICON_REFRESH, rbx + 11, body_top + 19, 13, th.text_soft)
+                icons.draw_icon(c, icons.ICON_REFRESH, rbx + 11, body_top + 19, 15, th.text_soft)
                 self.hits.append(Hit(rbx, body_top + 8, 22, 22, A_REFRESH_TREE, 0))
             elif self.left_tab == LEFT_GIT:
                 var rbx = sx0 + side_w - 52
                 if self._cur_hov(rbx, body_top + 8, 22, 22):
                     c.rect(rbx, body_top + 8, 22, 22, th.hover, 5)
-                icons.draw_icon(c, icons.ICON_REFRESH, rbx + 11, body_top + 19, 13, th.text_soft)
+                icons.draw_icon(c, icons.ICON_REFRESH, rbx + 11, body_top + 19, 15, th.text_soft)
                 self.hits.append(Hit(rbx, body_top + 8, 22, 22, A_GIT_REFRESH, 0))
             var mbx = sx0 + side_w - 28
             if self._cur_hov(mbx, body_top + 8, 22, 22):
                 c.rect(mbx, body_top + 8, 22, 22, th.hover, 5)
-            icons.draw_icon(c, icons.ICON_MIN, mbx + 11, body_top + 19, 10, th.text_soft)
+            icons.draw_icon(c, icons.ICON_MIN, mbx + 11, body_top + 19, 14, th.text_soft)
             self.hits.append(Hit(mbx, body_top + 8, 22, 22, A_TOGGLE_SIDEBAR, 0))
             c.line(sx0, body_top + TABBAR_H - 1, sx0 + side_w - 1, body_top + TABBAR_H - 1, th.border)
 
             c.clip(sx0, body_top + TABBAR_H, side_w - 1, upper_h - TABBAR_H)
             if self.left_tab == LEFT_PROJECT:
                 if self.project.root.byte_length() == 0:
-                    c.text("No folder opened", sx0 + 16, body_top + TABBAR_H + 14, side_w - 32, 20, 12.0, 500, th.text_soft, LEFT | VCENTER)
-                    self._btn(c, sx0 + 16, body_top + TABBAR_H + 42, min(160, side_w - 32), 30, A_OPEN_FOLDER, 0, "Open Folder", icons.ICON_FOLDER, 1, True)
+                    c.text(self._tr("No folder opened"), sx0 + 16, body_top + TABBAR_H + 14, side_w - 32, 20, 12.0, 500, th.text_soft, LEFT | VCENTER)
+                    self._btn(c, sx0 + 16, body_top + TABBAR_H + 42, min(160, side_w - 32), 30, A_OPEN_FOLDER, 0, self._tr("Open Folder"), icons.ICON_FOLDER, 1, True)
                 else:
                     # Exact PyCharm root row: full-width subtle highlight + 3px left accent indicator
                     var root_y = body_top + TABBAR_H + 4
                     c.rect(sx0, root_y, side_w - 1, TREE_ROW_H, with_alpha(th.active, 85), 0)
                     c.rect(sx0, root_y, 3, TREE_ROW_H, th.accent, 0)
                     icons.draw_icon(c, icons.ICON_CHEV_DOWN, sx0 + 14, root_y + TREE_ROW_H // 2, 9, th.text_soft)
-                    icons.draw_icon(c, icons.ICON_FOLDER_OPEN, sx0 + 29, root_y + TREE_ROW_H // 2, 14, th.text_soft)
+                    icons.draw_icon(c, icons.ICON_FOLDER_OPEN, sx0 + 29, root_y + TREE_ROW_H // 2, 16, th.text_soft)
                     var rname = self.project.name()
                     var rnw = c.text_w(rname, 12.5, 600)
                     c.text(rname, sx0 + 42, root_y, rnw + 4, TREE_ROW_H, 12.5, 600, th.text, LEFT | VCENTER)
@@ -6016,10 +7459,19 @@ struct App(Movable):
                         var ix0 = sx0 + 22 + row.depth * 18
                         if row.is_dir:
                             icons.draw_icon(c, icons.ICON_CHEV_DOWN if row.expanded else icons.ICON_CHEV_RIGHT, ix0 + 3, ry + TREE_ROW_H // 2, 9, th.text_dim)
-                            icons.draw_icon(c, icons.ICON_FOLDER_OPEN if row.expanded else icons.ICON_FOLDER, ix0 + 18, ry + TREE_ROW_H // 2, 14, th.text_soft)
+                            icons.draw_icon(c, icons.ICON_FOLDER_OPEN if row.expanded else icons.ICON_FOLDER, ix0 + 18, ry + TREE_ROW_H // 2, 16, th.text_soft)
                         else:
-                            icons.draw_icon(c, _file_icon(row.name), ix0 + 18, ry + TREE_ROW_H // 2, 14, th.text_soft)
-                        c.text(row.name, ix0 + 31, ry, max(20, side_w - (ix0 - sx0) - 38), TREE_ROW_H, 12.5, 500 if sel else 400, th.text if (row.is_dir or sel) else th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                            icons.draw_icon(c, _file_icon(row.name), ix0 + 18, ry + TREE_ROW_H // 2, 16, th.text_soft)
+                        var row_col = th.text if (row.is_dir or sel) else th.text_soft
+                        if not row.is_dir and self.git.is_repo:
+                            var gst = git_status_for_path(self.git, row.path)
+                            if gst == "M" or gst == "R":
+                                row_col = th.accent
+                            elif gst == "A" or gst == "?":
+                                row_col = th.success
+                            elif gst == "D":
+                                row_col = th.error
+                        c.text(row.name, ix0 + 31, ry, max(20, side_w - (ix0 - sx0) - 38), TREE_ROW_H, 12.5, 500 if sel else 400, row_col, LEFT | VCENTER | ELLIPSIS)
                         self.hits.append(Hit(sx0, ry, side_w - 1, TREE_ROW_H, A_TREE, k))
                     # PyCharm-style External Libraries footer row
                     var ext_y = min(last_ry + 4, upper_bottom - 26)
@@ -6028,15 +7480,15 @@ struct App(Movable):
                         if ehov:
                             c.rect(sx0, ext_y, side_w - 1, TREE_ROW_H, th.hover, 0)
                         icons.draw_icon(c, icons.ICON_CHEV_RIGHT, sx0 + 14, ext_y + TREE_ROW_H // 2, 9, th.text_dim)
-                        icons.draw_icon(c, icons.ICON_FOLDER, sx0 + 29, ext_y + TREE_ROW_H // 2, 13, th.text_dim)
-                        c.text("External Libraries", sx0 + 42, ext_y, max(20, side_w - 50), TREE_ROW_H, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                        icons.draw_icon(c, icons.ICON_FOLDER, sx0 + 29, ext_y + TREE_ROW_H // 2, 15, th.text_dim)
+                        c.text(self._tr("External Libraries"), sx0 + 42, ext_y, max(20, side_w - 50), TREE_ROW_H, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
                         self.hits.append(Hit(sx0, ext_y, side_w - 1, TREE_ROW_H, A_EXT_LIBS, 0))
             elif self.left_tab == LEFT_GIT:
                 self._draw_commit_sidebar(c, sx0, body_top + TABBAR_H, side_w - 1, upper_h - TABBAR_H)
             else:
                 # Structure outline
                 if len(self.outline) == 0:
-                    c.text("No symbols in active file", sx0 + 16, body_top + TABBAR_H + 14, side_w - 32, 22, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                    c.text(self._tr("No symbols in active file"), sx0 + 16, body_top + TABBAR_H + 14, side_w - 32, 22, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
                 else:
                     var rows_y = body_top + TABBAR_H + 4
                     var vis = max(1, (upper_bottom - rows_y - 6) // TREE_ROW_H)
@@ -6067,7 +7519,7 @@ struct App(Movable):
                         c.text(sym.name, ix0 + 20, ry, max(20, side_w - (ix0 - sx0) - 30), TREE_ROW_H, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
                         self.hits.append(Hit(sx0, ry, side_w - 1, TREE_ROW_H, A_STRUCT_PICK, k))
             c.unclip()
-            self.hits.append(Hit(sx0 + side_w - 3, body_top, 6, upper_h, A_DRAG_SIDEBAR, 0))
+            self.hits.append(Hit(sx0 + side_w - 6, body_top, 6, upper_h, A_DRAG_SIDEBAR, 0))
 
         # --- 6) Editor Pane (seamless edge-to-edge, auto-sized flat PyCharm tabs!)
         c.rect(ed_x, body_top, ed_w, upper_h, th.editor_bg)
@@ -6080,6 +7532,23 @@ struct App(Movable):
             self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)
             self._place_split(0, 0, 0, 0)
             self._place_minimap(0, 0, 0, 0)
+            # PyCharm-style minimalist empty editor state
+            var cy0 = body_top + max(40, (upper_h - 140) // 2)
+            var cx0 = ed_x + max(24, (ed_w - 300) // 2)
+            var hints_l = List[String]()
+            hints_l.append(self._tr("Search Everywhere"))
+            hints_l.append(self._tr("Go to File"))
+            hints_l.append(self._tr("Find in Files"))
+            hints_l.append(self._tr("New File"))
+            var hints_k = List[String]()
+            hints_k.append(self._tr("Double Shift"))
+            hints_k.append("Ctrl+P")
+            hints_k.append("Ctrl+Shift+F")
+            hints_k.append("Ctrl+N")
+            for hi in range(len(hints_l)):
+                var hy = cy0 + hi * 30
+                c.text(hints_l[hi], cx0, hy, 168, 24, 12.5, 400, th.text_dim, RIGHT | VCENTER)
+                c.text(hints_k[hi], cx0 + 184, hy, 120, 24, 12.0, 500, th.text_soft, LEFT | VCENTER, FONT_MONO)
         else:
             # Flush PyCharm 2025 Tab Strip (auto-sized flat tabs + 3px bottom accent bar!)
             c.rect(ed_x, tabbar_y, ed_w, TABBAR_H, th.bg)
@@ -6097,6 +7566,17 @@ struct App(Movable):
                 twidths.append(cw_t)
                 total_tw += cw_t
             self.tab_scroll = clamp_int(self.tab_scroll, 0, max(0, nt - 1))
+            if self.tab_scroll_ensure and self.active >= 0 and self.active < nt:
+                self.tab_scroll_ensure = False
+                if self.active < self.tab_scroll:
+                    self.tab_scroll = self.active
+                while self.tab_scroll < self.active:
+                    var span_w = 0
+                    for si in range(self.tab_scroll, self.active + 1):
+                        span_w += twidths[si]
+                    if span_w <= tab_area_w:
+                        break
+                    self.tab_scroll += 1
             self.tab_drag_tw = max(96, total_tw // max(1, nt))
             c.clip(ed_x, tabbar_y, tab_area_w, TABBAR_H)
             var tx = ed_x
@@ -6114,7 +7594,7 @@ struct App(Movable):
                     c.rect(tx, tabbar_y + TABBAR_H - 3, tw, 3, th.accent, 0)
                 elif t_hov:
                     c.rect(tx, tabbar_y, tw, TABBAR_H - 1, th.hover, 0)
-                icons.draw_icon(c, _file_icon(tab.name), tx + 16, tabbar_y + TABBAR_H // 2, 14, th.text_soft)
+                icons.draw_icon(c, _file_icon(tab.name), tx + 16, tabbar_y + TABBAR_H // 2, 16, th.text_soft)
                 var name_col = th.text if is_act else th.text_soft
                 if tab.dirty:
                     name_col = th.accent
@@ -6140,12 +7620,12 @@ struct App(Movable):
             if err_cnt + warn_cnt > 0:
                 var ipx = ix_w + 6
                 if err_cnt > 0:
-                    icons.draw_icon(c, icons.ICON_ERROR, ipx + 5, tabbar_y + TABBAR_H // 2, 11, th.error)
-                    c.text(String(err_cnt), ipx + 13, tabbar_y, 16, TABBAR_H, 11.0, 600, th.error, LEFT | VCENTER)
+                    icons.draw_icon(c, icons.ICON_ERROR, ipx + 5, tabbar_y + TABBAR_H // 2, 13, th.error)
+                    c.text(String(err_cnt), ipx + 14, tabbar_y, 16, TABBAR_H, 11.0, 600, th.error, LEFT | VCENTER)
                     ipx += 28
                 if warn_cnt > 0:
-                    icons.draw_icon(c, icons.ICON_WARNING, ipx + 5, tabbar_y + TABBAR_H // 2, 11, th.warning)
-                    c.text(String(warn_cnt), ipx + 13, tabbar_y, 16, TABBAR_H, 11.0, 600, th.warning, LEFT | VCENTER)
+                    icons.draw_icon(c, icons.ICON_WARNING, ipx + 5, tabbar_y + TABBAR_H // 2, 13, th.warning)
+                    c.text(String(warn_cnt), ipx + 14, tabbar_y, 16, TABBAR_H, 11.0, 600, th.warning, LEFT | VCENTER)
                 self.hits.append(Hit(ix_w, tabbar_y + 6, insp_w - 40, 26, A_STATUS_PROBLEMS, 0))
                 self._hdr_tab_icon(c, ix_w + insp_w - 38, tabbar_y + 8, 18, 22, icons.ICON_CHEV_UP, th.text_soft, A_PREV_DIAG, 0, False)
                 self._hdr_tab_icon(c, ix_w + insp_w - 19, tabbar_y + 8, 18, 22, icons.ICON_CHEV_DOWN, th.text_soft, A_NEXT_DIAG, 0, False)
@@ -6184,12 +7664,13 @@ struct App(Movable):
             c.line(ws_x, panel_y, ws_x + ws_w, panel_y, th.border)
             c.line(ws_x, panel_y + PANEL_HEAD_H - 1, ws_x + ws_w, panel_y + PANEL_HEAD_H - 1, th.border)
             var pnames = List[String]()
-            pnames.append("Problems")
-            pnames.append("Run")
-            pnames.append("Terminal")
-            pnames.append("Find")
+            pnames.append(self._tr("Problems"))
+            pnames.append(self._tr("Run"))
+            pnames.append(self._tr("Terminal"))
+            pnames.append(self._tr("Find"))
             pnames.append("Git")
             pnames.append("LLVM / ASM")
+            pnames.append("TODO")
             var px0 = ws_x + 10
             for i in range(len(pnames)):
                 var lw = c.text_w(pnames[i], 12.0, 500)
@@ -6198,6 +7679,8 @@ struct App(Movable):
                     badge_extra = 22
                 elif i == BOT_GIT and len(self.git.files) > 0:
                     badge_extra = 22
+                elif i == BOT_TODO and len(self.todos) > 0:
+                    badge_extra = 26
                 var item_w = lw + 18 + badge_extra
                 var hov = self._cur_hov(px0, panel_y + 1, item_w, PANEL_HEAD_H - 2)
                 var is_act = self.bottom_tab == i
@@ -6214,6 +7697,11 @@ struct App(Movable):
                     var gbw = max(16, c.text_w(gbadge, 10.0, 700) + 7)
                     c.rect(px0 + 9 + lw + 4, panel_y + 9, gbw, 15, with_alpha(th.accent, 48), 7)
                     c.text(gbadge, px0 + 9 + lw + 4, panel_y + 9, gbw, 15, 10.0, 700, th.accent, CENTER | VCENTER)
+                elif i == BOT_TODO and len(self.todos) > 0:
+                    var tbadge = String(len(self.todos))
+                    var tbw = max(18, c.text_w(tbadge, 10.0, 700) + 7)
+                    c.rect(px0 + 9 + lw + 4, panel_y + 9, tbw, 15, with_alpha(th.warning, 44), 7)
+                    c.text(tbadge, px0 + 9 + lw + 4, panel_y + 9, tbw, 15, 10.0, 700, th.warning, CENTER | VCENTER)
                 if is_act:
                     c.rect(px0 + 4, panel_y + PANEL_HEAD_H - 3, item_w - 8, 3, th.accent, 0)
                 self.hits.append(Hit(px0, panel_y + 1, item_w, PANEL_HEAD_H - 2, A_PANEL_TAB, i))
@@ -6222,7 +7710,7 @@ struct App(Movable):
             var pbx = ws_x + ws_w - 30
             if self._cur_hov(pbx, panel_y + 6, 22, 22):
                 c.rect(pbx, panel_y + 6, 22, 22, th.hover, 5)
-            icons.draw_icon(c, icons.ICON_MIN, pbx + 11, panel_y + 17, 10, th.text_soft)
+            icons.draw_icon(c, icons.ICON_MIN, pbx + 11, panel_y + 17, 14, th.text_soft)
             self.hits.append(Hit(pbx, panel_y + 6, 22, 22, A_PANEL_CLOSE, 0))
             if self.bottom_tab == BOT_RUN:
                 self._hdr_tab_icon(c, pbx - 28, panel_y + 6, 22, 22, icons.ICON_TRASH, th.text_soft, A_OUTPUT_CLEAR, 0, False)
@@ -6240,12 +7728,14 @@ struct App(Movable):
                 self._draw_search_panel(c, ws_x, cy_p, ws_w, ch_p)
             elif self.bottom_tab == BOT_GIT:
                 self._draw_git_panel(c, ws_x, cy_p, ws_w, ch_p)
-            else:
+            elif self.bottom_tab == BOT_EMIT:
                 self._draw_emit_panel(c, ws_x, cy_p, ws_w, ch_p)
+            else:
+                self._draw_todo_panel(c, ws_x, cy_p, ws_w, ch_p)
             c.unclip()
 
-            # Generous invisible splitter hit zone centered on top 1px divider
-            self.hits.append(Hit(ws_x, panel_y - 3, ws_w, 6, A_DRAG_PANEL, 0))
+            # Generous invisible splitter hit zone on top divider (exposed below Scintilla)
+            self.hits.append(Hit(ws_x, panel_y - 1, ws_w, 6, A_DRAG_PANEL, 0))
 
         # --- 8) PyCharm 2025.2.4 Status Bar (28px, 1px top hairline)
         var sy = self.h - SB_H
@@ -6259,12 +7749,12 @@ struct App(Movable):
         if self._cur_hov(sb_rx, sy + 3, 22, SB_H - 6):
             c.rect(sb_rx, sy + 3, 22, SB_H - 6, th.hover, 5)
         var sb_pcol = th.error if err_cnt > 0 else (th.warning if warn_cnt > 0 else th.text_soft)
-        icons.draw_icon(c, icons.ICON_PROBLEMS, sb_rx + 11, sb_cy, 13, sb_pcol)
+        icons.draw_icon(c, icons.ICON_PROBLEMS, sb_rx + 11, sb_cy, 15, sb_pcol)
         self.hits.append(Hit(sb_rx, sy, 22, SB_H, A_STATUS_PROBLEMS, 0))
         sb_rx -= 10
 
         # SDK pill ("Mojo 1.4" / "Mojo SDK")
-        var sdk_txt = ("Mojo 1.4" if self.sdk.runtime_found else "Mojo SDK") if self.sdk.found else "No SDK"
+        var sdk_txt = ("Mojo 1.4" if self.sdk.runtime_found else "Mojo SDK") if self.sdk.found else self._tr("No SDK")
         var sdk_col = (th.text_soft if self.sdk.runtime_found else th.warning) if self.sdk.found else th.error
         var sdk_w = c.text_w(sdk_txt, 11.5, 400)
         sb_rx -= sdk_w
@@ -6274,7 +7764,14 @@ struct App(Movable):
         self.hits.append(Hit(sb_rx - 6, sy, sdk_w + 12, SB_H, A_EXT_LIBS, 0))
         sb_rx -= 18
 
-        var ind_txt = "4 spaces"
+        if self.has_tab() and self.w >= 900:
+            var syntax = self._tr(language_name(self.tabs[self.active].path))
+            var syntax_w = c.text_w(syntax, 11.5, 400)
+            sb_rx -= syntax_w
+            c.text(syntax, sb_rx, sy, syntax_w + 2, SB_H, 11.5, 500, th.text_soft, LEFT | VCENTER)
+            sb_rx -= 16
+
+        var ind_txt = self._tr("4 spaces")
         var ind_w = c.text_w(ind_txt, 11.5, 400)
         sb_rx -= ind_w
         c.text(ind_txt, sb_rx, sy, ind_w + 2, SB_H, 11.5, 400, th.text_soft, LEFT | VCENTER)
@@ -6315,7 +7812,10 @@ struct App(Movable):
             self.hits.append(Hit(sb_rx - 5, sy, eol_w + 10, SB_H, A_EOL_TOGGLE, 0))
             sb_rx -= 16
 
+            var sel_info = selection_status_text(self._tr(" carets"), self._tr(" chars"))
             var pos_txt = String(self.tabs[self.active].line) + ":" + String(self.tabs[self.active].col)
+            if sel_info.byte_length() > 0:
+                pos_txt += " (" + sel_info + ")"
             var pos_w = c.text_w(pos_txt, 11.5, 400)
             sb_rx -= pos_w
             if self._cur_hov(sb_rx - 5, sy + 3, pos_w + 10, SB_H - 6):
@@ -6328,9 +7828,9 @@ struct App(Movable):
         var lx = 12
         var max_lx = sb_rx - 8
         if self.has_tab() and self.settings.breadcrumbs:
-            var pname_bc = self.project.name() if self.project.root.byte_length() > 0 else "Files"
-            icons.draw_icon(c, icons.ICON_FOLDER, lx + 6, sb_cy, 12, th.text_soft)
-            lx += 16
+            var pname_bc = self.project.name() if self.project.root.byte_length() > 0 else self._tr("Files")
+            icons.draw_icon(c, icons.ICON_FOLDER, lx + 6, sb_cy, 14, th.text_soft)
+            lx += 17
             var btw1 = c.text_w(pname_bc, 11.5, 400)
             if lx + btw1 < max_lx:
                 c.text(pname_bc, lx, sy, btw1 + 4, SB_H, 11.5, 400, th.text_soft, LEFT | VCENTER)
@@ -6339,9 +7839,9 @@ struct App(Movable):
             var btw2 = c.text_w(fname, 11.5, 400)
             if lx + btw2 + 28 < max_lx:
                 icons.draw_icon(c, icons.ICON_CHEV_RIGHT, lx + 2, sb_cy, 8, th.text_dim)
-                lx += 10
-                icons.draw_icon(c, _file_icon(fname), lx + 6, sb_cy, 12, th.text_soft)
-                lx += 16
+                lx += 11
+                icons.draw_icon(c, _file_icon(fname), lx + 6, sb_cy, 14, th.text_soft)
+                lx += 17
                 c.text(fname, lx, sy, btw2 + 4, SB_H, 11.5, 400, th.text, LEFT | VCENTER)
                 lx += btw2 + 6
             var enc = enclosing_symbol(self.outline, self.tabs[self.active].line)
@@ -6374,7 +7874,7 @@ struct App(Movable):
             c.rect(x, y, w, h, self.theme.accent_tint, 5)
         elif self._cur_hov(x, y, w, h):
             c.rect(x, y, w, h, self.theme.hover, 5)
-        icons.draw_icon(c, icon, x + w // 2, y + h // 2, 13, color)
+        icons.draw_icon(c, icon, x + w // 2, y + h // 2, 15, color)
         self.hits.append(Hit(x, y, w, h, action, arg))
 
     # ------------------------------------------------------- bottom panels
@@ -6383,7 +7883,7 @@ struct App(Movable):
         var th = self.theme.copy()
         var all_p = self._all_diags()
         if len(all_p) == 0:
-            c.text("No problems detected in open files.", x + 16, y + 12, w - 32, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
+            c.text(self._tr("No problems detected in open files."), x + 16, y + 12, w - 32, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
             return
         var vis = max(1, h // DIAG_ROW_H)
         self.diag_scroll = clamp_int(self.diag_scroll, 0, max(0, len(all_p) - vis))
@@ -6395,11 +7895,11 @@ struct App(Movable):
             if self._cur_hov(x, ry, w, DIAG_ROW_H):
                 c.rect(x + 6, ry + 1, w - 12, DIAG_ROW_H - 2, th.hover, 5)
             var ic_col = th.error if d.severity == 0 else th.warning
-            icons.draw_icon(c, icons.ICON_ERROR if d.severity == 0 else icons.ICON_WARNING, x + 18, ry + DIAG_ROW_H // 2, 12, ic_col)
+            icons.draw_icon(c, icons.ICON_ERROR if d.severity == 0 else icons.ICON_WARNING, x + 18, ry + DIAG_ROW_H // 2, 14, ic_col)
             var meta = file_name(d.path) + ":" + String(d.line) + ":" + String(d.col)
             var mw = min(c.text_w(meta, 11.5, 500) + 16, max(80, w // 3))
             c.text(meta, x + 34, ry, mw, DIAG_ROW_H, 11.5, 500, th.text_soft, LEFT | VCENTER | ELLIPSIS)
-            var fix_tag = " [Quick Fix]" if d.fix_text.byte_length() > 0 else ""
+            var fix_tag = self._tr(" [Quick Fix]") if d.fix_text.byte_length() > 0 else ""
             c.text(d.message + fix_tag, x + 34 + mw, ry, max(20, w - 46 - mw), DIAG_ROW_H, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
             self.hits.append(Hit(x + 6, ry, w - 12, DIAG_ROW_H, A_DIAG, i))
 
@@ -6409,7 +7909,7 @@ struct App(Movable):
         if self.job.kind != JOB_NONE:
             disp = "$ " + self.job.cmdline + "\n\n" + strip_ansi(self.job.output)
         if disp.byte_length() == 0:
-            c.text("No output yet. Press F5 to run or Ctrl+B to build.", x + 16, y + 12, w - 32, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
+            c.text(self._tr("No output yet. Press F5 to run or Ctrl+B to build."), x + 16, y + 12, w - 32, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
             return
         var lines = split_lines(disp)
         var nl = len(lines)
@@ -6444,15 +7944,15 @@ struct App(Movable):
         var bar_h = 26
         var sh_lbl = "PowerShell" if self.settings.shell == 1 else "cmd.exe"
         c.text(sh_lbl, x + 12, y + 2, 86, bar_h, 11.0, 600, th.text_soft, LEFT | VCENTER)
-        self._btn(c, x + 100, y + 3, 74, 20, A_TERM_SHELL, 0, "Switch", 0, 0, True)
-        self._btn(c, x + 180, y + 3, 60, 20, A_TERM_CLEAR, 0, "Clear", 0, 0, True)
-        self._btn(c, x + 246, y + 3, 68, 20, A_TERM_RESTART, 0, "Restart", 0, 0, True)
+        self._btn(c, x + 100, y + 3, 74, 20, A_TERM_SHELL, 0, self._tr("Switch"), 0, 0, True)
+        self._btn(c, x + 180, y + 3, 76, 20, A_TERM_CLEAR, 0, self._tr("Clear"), 0, 0, True)
+        self._btn(c, x + 262, y + 3, 96, 20, A_TERM_RESTART, 0, self._tr("Restart"), 0, 0, True)
         c.line(x + 8, y + bar_h, x + w - 8, y + bar_h, th.border_soft)
 
         var ty = y + bar_h + 2
         var th_h = max(24, h - bar_h - 4)
         if not self.term_on:
-            c.text("Click here to start " + sh_lbl + " in project folder.", x + 16, ty + 10, w - 32, 22, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            c.text(self._tr("Click here to start ") + sh_lbl + self._tr(" in project folder."), x + 16, ty + 10, w - 32, 22, 12.0, 400, th.text_soft, LEFT | VCENTER)
             self.hits.append(Hit(x, ty, w, th_h, A_TERM_START, 0))
             return
         var line_h = 17
@@ -6511,7 +8011,7 @@ struct App(Movable):
             self.dirty = True
         if not host.term_running():
             self.term_on = False
-            self.term_out += "\n[terminal exited]\n"
+            self.term_out = self.term_out + self._tr("\n[terminal exited]\n")
             self.dirty = True
 
     def _term_start(mut self) -> None:
@@ -6528,7 +8028,7 @@ struct App(Movable):
             host.focus_main()
             self.dirty = True
         else:
-            self.term_out = "[moJoJo] ConPTY unavailable.\n"
+            self.term_out = self._tr("[moJoJo] ConPTY unavailable.\n")
             self.dirty = True
 
     def _term_send(mut self) -> None:
@@ -6554,7 +8054,7 @@ struct App(Movable):
         var fx = x + 12
         var row_h = 26
         var fw = min(300, max(120, w - 260))
-        self._find_field(c, fx, fy, fw, row_h, A_SEARCH_FIELD, self.search_text.copy(), self.search_focus, "Find in project...")
+        self._find_field(c, fx, fy, fw, row_h, A_SEARCH_FIELD, self.search_text.copy(), self.search_focus, self._tr("Find in project..."))
         var bx = fx + fw + 6
         var case_hov = self._cur_hov(bx, fy, 30, row_h)
         c.rect(bx, fy, 30, row_h, th.accent_tint if self.search_case else (th.hover if case_hov else th.surface), 5)
@@ -6562,10 +8062,10 @@ struct App(Movable):
         c.text("Aa", bx, fy, 30, row_h, 11.5, 600, th.accent if self.search_case else th.text_soft, CENTER | VCENTER)
         self.hits.append(Hit(bx, fy, 30, row_h, A_SEARCH_CASE, 0))
         bx += 36
-        self._btn(c, bx, fy, 62, row_h, A_SEARCH_RUN, 0, "Search", 0, 1, True)
+        self._btn(c, bx, fy, 62, row_h, A_SEARCH_RUN, 0, self._tr("Search"), 0, 1, True)
         bx += 68
-        self._btn(c, bx, fy, 54, row_h, A_SEARCH_CLEAR, 0, "Clear", 0, 0, True)
-        bx += 62
+        self._btn(c, bx, fy, 76, row_h, A_SEARCH_CLEAR, 0, self._tr("Clear"), 0, 0, True)
+        bx += 84
         if self.search_msg.byte_length() > 0:
             c.text(self.search_msg, bx, fy, max(40, x + w - 14 - bx), row_h, 11.5, 500, th.text_soft, LEFT | VCENTER | ELLIPSIS)
         var list_y = fy + row_h + 6
@@ -6601,16 +8101,21 @@ struct App(Movable):
         """PyCharm-identical Commit Left Tool Window (toolbar, Changes tree, Amend, Commit & Push)."""
         var th = self.theme.copy()
         if not self.git.is_repo:
-            c.text("Not a Git repository", x + 14, y + 14, w - 28, 22, 12.0, 500, th.text_soft, LEFT | VCENTER)
-            self._btn(c, x + 14, y + 42, min(140, w - 28), 26, A_GIT_REFRESH, 0, "Refresh", icons.ICON_REFRESH, 0, True)
+            c.text(self._tr("Not a Git repository"), x + 14, y + 14, w - 28, 22, 12.0, 500, th.text_soft, LEFT | VCENTER)
+            self._btn(c, x + 14, y + 42, min(140, w - 28), 26, A_GIT_REFRESH, 0, self._tr("Refresh"), icons.ICON_REFRESH, 0, True)
             return
 
-        # Mini toolbar row (Refresh, Rollback, Pull, Push)
+        # Mini toolbar row (Refresh, Rollback, Diff, Pull ↙, Push ↗)
         var tb_h = 30
-        self._hdr_tab_icon(c, x + 8, y + 4, 24, 22, icons.ICON_REFRESH, th.text_soft, A_GIT_REFRESH, 0, False)
-        self._hdr_tab_icon(c, x + 36, y + 4, 24, 22, icons.ICON_TRASH, th.text_soft, A_GIT_ROLLBACK, 0, False)
-        self._btn(c, x + 66, y + 4, 46, 22, A_GIT_PULL, 0, "Pull", 0, 0, True)
-        self._btn(c, x + 116, y + 4, 48, 22, A_GIT_PUSH, 0, "Push", 0, 0, True)
+        var slot = 22 if w < 190 else 26
+        var diff_lbl = self._tr("Diff")
+        var diff_w = min(w - 4 * slot - 10, c.text_w(diff_lbl, 12.5, 500) + 18)
+        var diff_x = x + 5 + 2 * slot
+        self._hdr_tab_icon(c, x + 4, y + 4, slot, 22, icons.ICON_REFRESH, th.text_soft, A_GIT_REFRESH, 0, False)
+        self._hdr_tab_icon(c, x + 4 + slot, y + 4, slot, 22, icons.ICON_TRASH, th.text_soft, A_GIT_ROLLBACK, 0, False)
+        self._btn(c, diff_x, y + 4, diff_w, 22, A_GIT_SHOW_DIFF, self.git_sel, diff_lbl, 0, 0, len(self.git.files) > 0)
+        self._hdr_tab_icon(c, diff_x + diff_w + 1, y + 4, slot, 22, icons.ICON_GIT_PULL, th.accent, A_GIT_PULL, 0, False)
+        self._hdr_tab_icon(c, diff_x + diff_w + 1 + slot, y + 4, slot, 22, icons.ICON_GIT_PUSH, th.run_green, A_GIT_PUSH, 0, False)
         c.line(x, y + tb_h, x + w, y + tb_h, th.border_soft)
 
         # Changes group header with select-all checkbox
@@ -6624,8 +8129,13 @@ struct App(Movable):
         c.rect(x, grp_y, 3, 24, th.accent, 0)
         icons.draw_icon(c, icons.ICON_CHEV_DOWN, x + 13, grp_y + 12, 8, th.text_soft)
         self._draw_checkbox(c, x + 22, grp_y + 5, all_chk, A_GIT_CHECK_ALL, 0)
-        c.text("Changes", x + 42, grp_y, 62, 24, 12.0, 600, th.text, LEFT | VCENTER)
-        c.text(String(len(self.git.files)) + " files", x + 104, grp_y, max(20, w - 112), 24, 11.0, 400, th.text_dim, LEFT | VCENTER)
+        var changes_lbl = self._tr("Changes")
+        var changes_w = c.text_w(changes_lbl, 12.0, 600) + 8
+        c.text(changes_lbl, x + 42, grp_y, changes_w, 24, 12.0, 600, th.text, LEFT | VCENTER)
+        var file_count = String(len(self.git.files))
+        if w - changes_w >= 124:
+            file_count = self._tr("Files: ") + String(len(self.git.files))
+        c.text(file_count, x + 42 + changes_w, grp_y, max(20, w - changes_w - 48), 24, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
 
         # Bottom commit box geometry (~166px)
         var box_h = 166
@@ -6633,7 +8143,7 @@ struct App(Movable):
         var list_y = grp_y + 26
         var list_h = max(24, box_y - list_y - 4)
         if len(self.git.files) == 0:
-            c.text("Working tree clean", x + 18, list_y + 8, w - 32, 20, 12.0, 400, th.success, LEFT | VCENTER)
+            c.text(self._tr("Working tree clean"), x + 18, list_y + 8, w - 32, 20, 12.0, 400, th.success, LEFT | VCENTER)
         else:
             var row_h = 24
             var vis = max(1, list_h // row_h)
@@ -6649,7 +8159,7 @@ struct App(Movable):
                 self._draw_checkbox(c, x + 22, ry + 5, gf.checked, A_GIT_CHECK, i)
                 var fnm = file_name(gf.path)
                 var fdir = dir_name(gf.path)
-                icons.draw_icon(c, _file_icon(fnm), x + 48, ry + 12, 13, th.text_soft)
+                icons.draw_icon(c, _file_icon(fnm), x + 48, ry + 12, 15, th.text_soft)
                 var fc = th.accent
                 if gf.code == "A" or gf.code == "?":
                     fc = th.success
@@ -6664,16 +8174,23 @@ struct App(Movable):
         # Lower Commit section (Amend checkbox + Commit message textarea + Commit / Commit and Push)
         c.line(x, box_y, x + w, box_y, th.border)
         self._draw_checkbox(c, x + 12, box_y + 10, self.git_amend, A_GIT_AMEND, 0)
-        c.text("Amend", x + 32, box_y + 7, 80, 20, 12.0, 400, th.text, LEFT | VCENTER)
-        self.hits.append(Hit(x + 30, box_y + 7, 64, 20, A_GIT_AMEND, 0))
+        var amend_lbl = self._tr("Amend")
+        var amend_w = min(w - 40, c.text_w(amend_lbl, 12.0, 400) + 6)
+        c.text(amend_lbl, x + 32, box_y + 7, amend_w, 20, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        self.hits.append(Hit(x + 30, box_y + 7, amend_w, 20, A_GIT_AMEND, 0))
 
         # Multi-line style Commit Message box
         var my = box_y + 34
-        var mh = 82
+        var commit_lbl = self._tr("Commit")
+        var push_lbl = self._tr("Commit & Push")
+        var commit_min = c.text_w(commit_lbl, 12.5, 600) + 16
+        var push_min = c.text_w(push_lbl, 12.5, 500) + 16
+        var stack_buttons = w - 28 < commit_min + push_min
+        var mh = 48 if stack_buttons else 82
         c.rect(x + 10, my, w - 20, mh, th.editor_bg, 6)
         c.outline(x + 10, my, w - 20, mh, th.accent if self.git_msg_focus else th.border, 6)
         if self.git_msg_text.byte_length() == 0:
-            c.text("Commit message...", x + 18, my + 8, w - 36, mh - 16, 12.0, 400, th.text_dim, LEFT | WRAP)
+            c.text(self._tr("Commit message..."), x + 18, my + 8, w - 36, mh - 16, 12.0, 400, th.text_dim, LEFT | WRAP)
         else:
             c.text(self.git_msg_text, x + 18, my + 8, w - 36, mh - 16, 12.0, 400, th.text, LEFT | WRAP)
         if self.git_msg_focus and (self.frame_no // 30) % 2 == 0:
@@ -6684,10 +8201,12 @@ struct App(Movable):
         # Commit & Commit and Push buttons (exact PyCharm Commit bar!)
         var by = my + mh + 10
         var has_chg = len(self.git.files) > 0 or self.git_amend
-        var bw1 = max(68, (w - 28) * 38 // 100)
-        var bw2 = max(84, w - 28 - bw1)
-        self._btn(c, x + 10, by, bw1, 28, A_GIT_COMMIT, 0, "Commit", 0, 1, has_chg)
-        self._btn(c, x + 18 + bw1, by, bw2, 28, A_GIT_COMMIT_PUSH, 0, "Commit & Push", 0, 0, has_chg)
+        var bw1 = w - 20 if stack_buttons else clamp_int((w - 28) * 38 // 100, commit_min, w - 28 - push_min)
+        var bw2 = bw1 if stack_buttons else w - 28 - bw1
+        var push_x = x + 10 if stack_buttons else x + 18 + bw1
+        var push_y = by + 34 if stack_buttons else by
+        self._btn(c, x + 10, by, bw1, 28, A_GIT_COMMIT, 0, commit_lbl, 0, 1, has_chg)
+        self._btn(c, push_x, push_y, bw2, 28, A_GIT_COMMIT_PUSH, 0, push_lbl, 0, 0, has_chg)
 
     def _reload_clean_tabs_after_git(mut self) -> None:
         for k in range(len(self.tabs)):
@@ -6706,7 +8225,7 @@ struct App(Movable):
         if not self.git.is_repo:
             self._refresh_git_now()
             if not self.git.is_repo:
-                self.status_msg = "Not a Git repository"
+                self.status_msg = self._tr("Not a Git repository")
                 self.dirty = True
                 return
         if self.popup_kind == POPUP_GIT_BRANCHES and mode == 0:
@@ -6735,7 +8254,7 @@ struct App(Movable):
     def _git_popup_submit(mut self) -> None:
         var val = str_strip(self.git_popup_input)
         if val.byte_length() == 0:
-            self.git_popup_msg = "Enter a name first"
+            self.git_popup_msg = self._tr("Enter a name first")
             self.draw_popup()
             return
         if self.git_popup_mode == 1:
@@ -6773,20 +8292,21 @@ struct App(Movable):
             var back_hov = self.popup_mx >= 8 and self.popup_mx < 96 and self.popup_my >= 8 and self.popup_my < 32
             if back_hov:
                 c.rect(8, 8, 86, 24, th.hover, 5)
-            icons.draw_icon(c, icons.ICON_CHEV_RIGHT, 18, 20, 9, th.text_soft)
-            c.text("Branches", 28, 8, 64, 24, 12.0, 500, th.text_soft, LEFT | VCENTER)
+            icons.draw_icon(c, icons.ICON_CHEV_LEFT, 18, 20, 9, th.text_soft)
+            c.text(self._tr("Branches"), 28, 8, 64, 24, 12.0, 500, th.text_soft, LEFT | VCENTER)
             self.popup_hits.append(Hit(8, 8, 86, 24, A_GIT_POPUP_BACK, 0))
             c.line(0, 38, pw, 38, th.border_soft)
 
-            var heading = "New Branch" if self.git_popup_mode == 1 else "Checkout Tag or Revision"
-            var ph_txt = "feature/my-branch" if self.git_popup_mode == 1 else "v1.0.0 or commit hash"
-            var btn_txt = "Create" if self.git_popup_mode == 1 else "Checkout"
+            var heading = self._tr("New Branch") if self.git_popup_mode == 1 else self._tr("Checkout Tag or Revision")
+            var ph_txt = "feature/my-branch" if self.git_popup_mode == 1 else self._tr("v1.0.0 or commit hash")
+            var btn_txt = self._tr("Create") if self.git_popup_mode == 1 else self._tr("Checkout")
             c.text(heading, 16, 50, pw - 32, 22, 13.5, 600, th.text, LEFT | VCENTER)
-            c.text("From current HEAD (" + self.git.branch + ")", 16, 72, pw - 32, 18, 11.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+            c.text(self._tr("From current HEAD (") + self.git.branch + ")", 16, 72, pw - 32, 18, 11.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
 
             # Input box
             c.rect(16, 100, pw - 32, 32, th.surface, 6)
             c.outline(16, 100, pw - 32, 32, th.accent, 6)
+            self.popup_hits.append(Hit(16, 100, pw - 32, 32, A_GIT_POPUP_SEARCH, 0))
             if self.git_popup_input.byte_length() > 0:
                 c.text(self.git_popup_input, 26, 100, pw - 54, 32, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
                 var tw = min(pw - 60, c.text_w(self.git_popup_input, 12.5, 400, FONT_MONO))
@@ -6810,32 +8330,32 @@ struct App(Movable):
             var h_can = self.popup_mx >= bx0 and self.popup_mx < bx0 + 68 and self.popup_my >= by and self.popup_my < by + 28
             c.rect(bx0, by, 68, 28, th.hover if h_can else th.surface, 6)
             c.outline(bx0, by, 68, 28, th.border, 6)
-            c.text("Cancel", bx0, by, 68, 28, 12.0, 400, th.text_soft, CENTER | VCENTER)
+            c.text(self._tr("Cancel"), bx0, by, 68, 28, 12.0, 400, th.text_soft, CENTER | VCENTER)
             self.popup_hits.append(Hit(bx0, by, 68, 28, A_GIT_POPUP_BACK, 0))
             return
 
         # --- Top Search Bar (PyCharm Git Branches Popup) ---
         var sbar_h = 38
-        icons.draw_icon(c, icons.ICON_SEARCH, 19, 19, 13, th.text_dim)
+        icons.draw_icon(c, icons.ICON_SEARCH, 19, 19, 15, th.text_dim)
         if self.git_popup_query.byte_length() > 0:
             c.text(self.git_popup_query, 34, 4, pw - 102, 30, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
             var qw = min(pw - 108, c.text_w(self.git_popup_query, 12.5, 400))
             c.line(35 + qw, 10, 35 + qw, 28, th.accent, 2)
         else:
-            c.text("Search branches and actions", 34, 4, pw - 102, 30, 12.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+            c.text(self._tr("Search branches and actions"), 34, 4, pw - 102, 30, 12.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
         self.popup_hits.append(Hit(8, 4, pw - 74, 30, A_GIT_POPUP_SEARCH, 0))
 
         # Top-right Fetch & Settings icon buttons
         var fx = pw - 62
         if self.popup_mx >= fx and self.popup_mx < fx + 26 and self.popup_my >= 6 and self.popup_my < 32:
             c.rect(fx, 6, 26, 26, th.hover, 5)
-        icons.draw_icon(c, icons.ICON_REFRESH, fx + 13, 19, 13, th.text_soft)
+        icons.draw_icon(c, icons.ICON_REFRESH, fx + 13, 19, 15, th.text_soft)
         self.popup_hits.append(Hit(fx, 6, 26, 26, A_GIT_FETCH, 0))
 
         var sx = pw - 33
         if self.popup_mx >= sx and self.popup_mx < sx + 26 and self.popup_my >= 6 and self.popup_my < 32:
             c.rect(sx, 6, 26, 26, th.hover, 5)
-        icons.draw_icon(c, icons.ICON_GEAR, sx + 13, 19, 13, th.text_soft)
+        icons.draw_icon(c, icons.ICON_GEAR, sx + 13, 19, 15, th.text_soft)
         self.popup_hits.append(Hit(sx, 6, 26, 26, A_SETTINGS, 0))
         c.line(0, sbar_h, pw, sbar_h, th.border_soft)
 
@@ -6849,25 +8369,28 @@ struct App(Movable):
 
         var q = str_strip(self.git_popup_query).lower()
         var acts_added = 0
-        if q.byte_length() == 0 or str_find("update project pull", q) >= 0:
+        var update_action = self._tr("Update Project...")
+        if q.byte_length() == 0 or str_find("update project pull", q) >= 0 or str_find(update_action.lower(), q) >= 0:
             r_kind.append(0)
-            r_label.append("Update Project...")
+            r_label.append(update_action)
             r_right.append("Ctrl+T")
             r_act.append(A_GIT_PULL)
             r_arg.append(0)
             r_icon.append(1)
             acts_added += 1
-        if q.byte_length() == 0 or str_find("commit", q) >= 0:
+        var commit_action = self._tr("Commit...")
+        if q.byte_length() == 0 or str_find("commit", q) >= 0 or str_find(commit_action.lower(), q) >= 0:
             r_kind.append(0)
-            r_label.append("Commit...")
+            r_label.append(commit_action)
             r_right.append("")
             r_act.append(A_GIT_OPEN_COMMIT)
             r_arg.append(0)
             r_icon.append(2)
             acts_added += 1
-        if q.byte_length() == 0 or str_find("push", q) >= 0:
+        var push_action = self._tr("Push...")
+        if q.byte_length() == 0 or str_find("push", q) >= 0 or str_find(push_action.lower(), q) >= 0:
             r_kind.append(0)
-            r_label.append("Push...")
+            r_label.append(push_action)
             r_right.append("")
             r_act.append(A_GIT_PUSH)
             r_arg.append(0)
@@ -6880,16 +8403,18 @@ struct App(Movable):
             r_act.append(A_NONE)
             r_arg.append(0)
             r_icon.append(0)
-        if q.byte_length() == 0 or str_find("new branch create", q) >= 0:
+        var branch_action = self._tr("New Branch...")
+        if q.byte_length() == 0 or str_find("new branch create", q) >= 0 or str_find(branch_action.lower(), q) >= 0:
             r_kind.append(0)
-            r_label.append("New Branch...")
+            r_label.append(branch_action)
             r_right.append("Ctrl+Alt+N")
             r_act.append(A_GIT_POPUP_NEW_BRANCH)
             r_arg.append(0)
             r_icon.append(4)
-        if q.byte_length() == 0 or str_find("checkout tag revision", q) >= 0:
+        var checkout_action = self._tr("Checkout Tag or Revision...")
+        if q.byte_length() == 0 or str_find("checkout tag revision", q) >= 0 or str_find(checkout_action.lower(), q) >= 0:
             r_kind.append(0)
-            r_label.append("Checkout Tag or Revision...")
+            r_label.append(checkout_action)
             r_right.append("")
             r_act.append(A_GIT_POPUP_CHECKOUT_REF)
             r_arg.append(0)
@@ -6904,7 +8429,7 @@ struct App(Movable):
 
         # Local branches section
         r_kind.append(2)
-        r_label.append("Local")
+        r_label.append(self._tr("Local"))
         r_right.append("1" if self.git_popup_local_open else "0")
         r_act.append(A_GIT_POPUP_LOCAL_TOGGLE)
         r_arg.append(0)
@@ -6925,7 +8450,7 @@ struct App(Movable):
         # Remote branches section
         if len(self.git.remote_branches) > 0:
             r_kind.append(2)
-            r_label.append("Remote")
+            r_label.append(self._tr("Remote"))
             r_right.append("1" if self.git_popup_remote_open else "0")
             r_act.append(A_GIT_POPUP_REMOTE_TOGGLE)
             r_arg.append(0)
@@ -6979,27 +8504,18 @@ struct App(Movable):
                 var ic = r_icon[ri]
                 var icx = 26 if (rk == 3 or rk == 4) else 22
                 var icy = yy + rh // 2
-                if ic == 1:  # Update Project (↙ arrow)
-                    c.line(icx + 4, icy - 4, icx - 4, icy + 4, th.text_soft, 1)
-                    c.line(icx - 4, icy + 4, icx + 1, icy + 4, th.text_soft, 1)
-                    c.line(icx - 4, icy + 4, icx - 4, icy - 1, th.text_soft, 1)
+                if ic == 1:  # Update Project (PyCharm blue ↙ arrow)
+                    icons.draw_icon(c, icons.ICON_GIT_PULL, icx, icy, 15, th.accent)
                 elif ic == 2:  # Commit (○─ node)
-                    c.line(icx - 6, icy, icx - 3, icy, th.text_soft, 1)
-                    c.circle(icx, icy, 3, th.text_soft, 1)
-                    c.line(icx + 3, icy, icx + 6, icy, th.text_soft, 1)
-                elif ic == 3:  # Push (↗ arrow)
-                    c.line(icx - 4, icy + 4, icx + 4, icy - 4, th.text_soft, 1)
-                    c.line(icx + 4, icy - 4, icx - 1, icy - 4, th.text_soft, 1)
-                    c.line(icx + 4, icy - 4, icx + 4, icy + 1, th.text_soft, 1)
+                    icons.draw_icon(c, icons.ICON_COMMIT, icx, icy, 15, th.text_soft)
+                elif ic == 3:  # Push (PyCharm green ↗ arrow)
+                    icons.draw_icon(c, icons.ICON_GIT_PUSH, icx, icy, 15, th.run_green)
                 elif ic == 4:  # New Branch (+)
-                    c.line(icx - 4, icy, icx + 4, icy, th.text_soft, 1)
-                    c.line(icx, icy - 4, icx, icy + 4, th.text_soft, 1)
-                elif ic == 6:  # Active branch golden tag icon
-                    var gold: UInt32 = 0xFFE5A93C
-                    c.rect(icx - 4, icy - 4, 8, 8, gold, 2)
-                    c.circle(icx - 1, icy, 1, th.panel_alt)
+                    icons.draw_icon(c, icons.ICON_PLUS, icx, icy, 15, th.text_soft)
+                elif ic == 6:  # Active branch golden VCS icon
+                    icons.draw_icon(c, icons.ICON_GIT, icx, icy, 15, 0xFFE5A93C)
                 elif ic == 7:  # Branch icon
-                    icons.draw_icon(c, icons.ICON_GIT, icx, icy, 12, th.text_soft)
+                    icons.draw_icon(c, icons.ICON_GIT, icx, icy, 15, th.text_soft)
 
                 var tx = 40 if (rk == 3 or rk == 4) else 36
                 var rt = r_right[ri]
@@ -7007,9 +8523,9 @@ struct App(Movable):
                 if rt.byte_length() > 0:
                     rw_txt = min(132, c.text_w(rt, 11.5, 400) + 18)
                     var rx_txt = pw - 16 - rw_txt
-                    c.text(rt, rx_txt, yy, rw_txt - (14 if rk == 3 else 4), rh, 11.5, 400, th.text_dim, RIGHT | VCENTER | ELLIPSIS)
-                if rk == 3 or (rk == 4 and hov):
-                    icons.draw_icon(c, icons.ICON_CHEV_RIGHT, pw - 18, icy, 8, th.text_dim)
+                    c.text(rt, rx_txt, yy, rw_txt - (14 if is_cur_branch else 4), rh, 11.5, 400, th.text_dim, RIGHT | VCENTER | ELLIPSIS)
+                if is_cur_branch:
+                    icons.draw_icon(c, icons.ICON_CHECK, pw - 18, icy, 10, th.accent)
                 c.text(
                     r_label[ri],
                     tx,
@@ -7035,8 +8551,8 @@ struct App(Movable):
         """Exact 3-pane PyCharm Git Log: Branches | Searchable Commit Graph | Commit Changes & Details."""
         var th = self.theme.copy()
         if not self.git.is_repo:
-            c.text("Open a Git repository folder to inspect branches, commit graph, and history.", x + 16, y + 14, w - 32, 22, 12.0, 400, th.text_soft, LEFT | VCENTER)
-            self._btn(c, x + 16, y + 44, 88, 26, A_GIT_REFRESH, 0, "Refresh", icons.ICON_REFRESH, 0, True)
+            c.text(self._tr("Open a Git repository folder to inspect branches, commit graph, and history."), x + 16, y + 14, w - 32, 22, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            self._btn(c, x + 16, y + 44, 108, 26, A_GIT_REFRESH, 0, self._tr("Refresh"), icons.ICON_REFRESH, 0, True)
             return
 
         # --- Pane 1: Branches Tree (Left, 196px)
@@ -7057,7 +8573,7 @@ struct App(Movable):
         if self._cur_hov(x + 6, by, bw - 12, 22):
             c.rect(x + 6, by, bw - 12, 22, th.hover, 4)
         icons.draw_icon(c, icons.ICON_CHEV_DOWN if self.git_local_open else icons.ICON_CHEV_RIGHT, x + 14, by + 11, 8, th.text_dim)
-        c.text("Local", x + 24, by, bw - 34, 22, 11.5, 600, th.text_soft, LEFT | VCENTER)
+        c.text(self._tr("Local"), x + 24, by, bw - 34, 22, 11.5, 600, th.text_soft, LEFT | VCENTER)
         self.hits.append(Hit(x + 6, by, bw - 12, 22, A_GIT_LOCAL_TOGGLE, 0))
         by += 23
         if self.git_local_open:
@@ -7070,7 +8586,7 @@ struct App(Movable):
                     c.rect(x + 12, by, bw - 18, 22, th.active, 4)
                 elif self._cur_hov(x + 12, by, bw - 18, 22):
                     c.rect(x + 12, by, bw - 18, 22, th.hover, 4)
-                icons.draw_icon(c, icons.ICON_GIT, x + 22, by + 11, 11, th.accent if bn == self.git.branch else th.text_dim)
+                icons.draw_icon(c, icons.ICON_GIT, x + 22, by + 11, 14, th.accent if bn == self.git.branch else th.text_dim)
                 c.text(bn, x + 32, by, bw - 40, 22, 11.5, 500 if bsel else 400, th.text if bsel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
                 self.hits.append(Hit(x + 12, by, bw - 18, 22, A_GIT_BRANCH_PICK, i))
                 by += 22
@@ -7081,7 +8597,7 @@ struct App(Movable):
             if self._cur_hov(x + 6, by, bw - 12, 22):
                 c.rect(x + 6, by, bw - 12, 22, th.hover, 4)
             icons.draw_icon(c, icons.ICON_CHEV_DOWN if self.git_remote_open else icons.ICON_CHEV_RIGHT, x + 14, by + 11, 8, th.text_dim)
-            c.text("Remote", x + 24, by, bw - 34, 22, 11.5, 600, th.text_soft, LEFT | VCENTER)
+            c.text(self._tr("Remote"), x + 24, by, bw - 34, 22, 11.5, 600, th.text_soft, LEFT | VCENTER)
             self.hits.append(Hit(x + 6, by, bw - 12, 22, A_GIT_REMOTE_TOGGLE, 0))
             by += 23
             if self.git_remote_open:
@@ -7095,7 +8611,7 @@ struct App(Movable):
                         c.rect(x + 12, by, bw - 18, 22, th.active, 4)
                     elif self._cur_hov(x + 12, by, bw - 18, 22):
                         c.rect(x + 12, by, bw - 18, 22, th.hover, 4)
-                    icons.draw_icon(c, icons.ICON_GIT, x + 22, by + 11, 11, th.text_dim)
+                    icons.draw_icon(c, icons.ICON_GIT, x + 22, by + 11, 14, th.text_dim)
                     c.text(bn, x + 32, by, bw - 40, 22, 11.5, 500 if bsel else 400, th.text if bsel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
                     self.hits.append(Hit(x + 12, by, bw - 18, 22, A_GIT_BRANCH_PICK, base_i + i))
                     by += 22
@@ -7109,12 +8625,21 @@ struct App(Movable):
         var bar_h = 32
         c.rect(cx, y, cw, bar_h, th.panel)
         c.line(cx, y + bar_h, cx + cw, y + bar_h, th.border_soft)
-        var fw = min(220, max(90, cw - 204))
-        self._find_field(c, cx + 8, y + 4, fw, 24, A_GIT_LOG_FILTER, self.git_log_filter.copy(), self.git_log_filter_focus, "Text or hash...")
+        var pull_lbl = self._tr("Pull")
+        var push_lbl = self._tr("Push")
+        var pull_w = c.text_w(pull_lbl, 12.5, 500) + 42
+        var push_w = c.text_w(push_lbl, 12.5, 500) + 42
+        var compact = cw < 148 + pull_w + push_w
+        var fw = min(220, cw - (104 if compact else 52 + pull_w + push_w))
+        self._find_field(c, cx + 8, y + 4, fw, 24, A_GIT_LOG_FILTER, self.git_log_filter.copy(), self.git_log_filter_focus, self._tr("Text or hash..."))
         var bx = cx + 14 + fw
-        self._btn(c, bx, y + 4, 62, 24, A_GIT_REFRESH, 0, "Refresh", 0, 0, True)
-        self._btn(c, bx + 66, y + 4, 48, 24, A_GIT_PULL, 0, "Pull", 0, 0, True)
-        self._btn(c, bx + 118, y + 4, 48, 24, A_GIT_PUSH, 0, "Push", 0, 0, True)
+        self._hdr_tab_icon(c, bx, y + 5, 24, 22, icons.ICON_REFRESH, th.text_soft, A_GIT_REFRESH, 0, False)
+        if compact:
+            self._hdr_tab_icon(c, bx + 28, y + 5, 24, 22, icons.ICON_GIT_PULL, th.accent, A_GIT_PULL, 0, False)
+            self._hdr_tab_icon(c, bx + 56, y + 5, 24, 22, icons.ICON_GIT_PUSH, th.run_green, A_GIT_PUSH, 0, False)
+        else:
+            self._btn(c, bx + 28, y + 4, pull_w, 24, A_GIT_PULL, 0, pull_lbl, icons.ICON_GIT_PULL, 0, True)
+            self._btn(c, bx + 32 + pull_w, y + 4, push_w, 24, A_GIT_PUSH, 0, push_lbl, icons.ICON_GIT_PUSH, 0, True)
 
         # Filter commits by search text
         var fidxs = List[Int]()
@@ -7126,67 +8651,9 @@ struct App(Movable):
                     continue
             fidxs.append(k)
 
-        # Compute clean multi-lane topology for filtered commits (up to 4 lanes)
-        var lane_of = List[Int]()
-        var merge_to = List[Int]()
-        var active_mask = List[Int]()
-        var lane_tips = List[String]()
-        for _ in range(4):
-            lane_tips.append("")
-        var max_lane = 0
-        for fi in range(len(fidxs)):
-            var cm = self.git.commits[fidxs[fi]].copy()
-            var my_lane = -1
-            for l in range(4):
-                if lane_tips[l] == cm.hash:
-                    my_lane = l
-                    break
-            if my_lane < 0:
-                for l in range(4):
-                    if lane_tips[l].byte_length() == 0:
-                        my_lane = l
-                        break
-            if my_lane < 0:
-                my_lane = 0
-            for l in range(4):
-                if l != my_lane and lane_tips[l] == cm.hash:
-                    lane_tips[l] = ""
-            var mask = 1 << my_lane
-            for l in range(4):
-                if lane_tips[l].byte_length() > 0:
-                    mask = mask | (1 << l)
-            var p1 = String()
-            var p2 = String()
-            var sp = str_find(cm.parents, " ")
-            if sp > 0:
-                p1 = substr(cm.parents, 0, sp)
-                var rest_p = str_strip(substr(cm.parents, sp + 1, cm.parents.byte_length()))
-                var sp2 = str_find(rest_p, " ")
-                p2 = substr(rest_p, 0, sp2) if sp2 > 0 else rest_p
-            else:
-                p1 = str_strip(cm.parents)
-            lane_tips[my_lane] = p1
-            var m_lane = -1
-            if p2.byte_length() > 0:
-                for l in range(4):
-                    if lane_tips[l] == p2:
-                        m_lane = l
-                        break
-                if m_lane < 0:
-                    for l in range(4):
-                        if lane_tips[l].byte_length() == 0:
-                            lane_tips[l] = p2
-                            m_lane = l
-                            break
-                if m_lane >= 0:
-                    mask = mask | (1 << m_lane)
-                    if m_lane > max_lane:
-                        max_lane = m_lane
-            if my_lane > max_lane:
-                max_lane = my_lane
-            lane_of.append(my_lane)
-            merge_to.append(m_lane)
-            active_mask.append(mask)
+        # Exact continuous multi-lane topology (fork convergence + merge curves, zero broken stubs!)
+        var graph = compute_commit_graph(self.git.commits, fidxs)
+        var max_lane = graph[0].max_lane if len(graph) > 0 else 0
 
         var ly0 = y + bar_h + 2
         var lh_area = max(20, h - bar_h - 4)
@@ -7203,10 +8670,14 @@ struct App(Movable):
         lcols.append(0xFF4B9BFF)  # Lane 1: PyCharm Blue
         lcols.append(0xFF4CC38A)  # Lane 2: PyCharm Green
         lcols.append(0xFFA87FFB)  # Lane 3: PyCharm Purple
+        lcols.append(0xFFE87967)  # Lane 4: PyCharm Coral
+        lcols.append(0xFF38BDF8)  # Lane 5: PyCharm Cyan
 
+        c.clip(cx, ly0, cw, lh_area)
         for vi in range(self.git_log_scroll, min(len(fidxs), self.git_log_scroll + vis)):
             var ci = fidxs[vi]
             var cm = self.git.commits[ci].copy()
+            var gr = graph[vi].copy()
             var ry = ly0 + (vi - self.git_log_scroll) * row_h
             var is_sel = ci == self.git_log_sel
             if is_sel:
@@ -7214,37 +8685,97 @@ struct App(Movable):
             elif self._cur_hov(cx + 2, ry, cw - 4, row_h):
                 c.rect(cx + 2, ry, cw - 4, row_h, th.hover, 4)
 
-            # Multi-lane Commit Graph
+            # Exact PyCharm-style Multi-Lane Commit Graph
             var gy_mid = ry + row_h // 2
-            var my_l = lane_of[vi]
-            var mask = active_mask[vi]
-            var prev_mask = active_mask[vi - 1] if vi > 0 else 0
-            var next_mask = active_mask[vi + 1] if vi + 1 < len(fidxs) else 0
-            for l in range(max_lane + 1):
-                var lx = cx + 12 + l * lane_step
-                var lcol = lcols[l % 4]
-                if l == my_l:
-                    if vi > self.git_log_scroll and (prev_mask & (1 << l)) != 0:
-                        c.line(lx, ry, lx, gy_mid, lcol, 2)
-                    if vi + 1 < len(fidxs) and (next_mask & (1 << l)) != 0:
-                        c.line(lx, gy_mid, lx, ry + row_h, lcol, 2)
-                else:
-                    if (mask & (1 << l)) != 0:
-                        var top_ok = vi > self.git_log_scroll and (prev_mask & (1 << l)) != 0
-                        var bot_ok = vi + 1 < len(fidxs) and (next_mask & (1 << l)) != 0
-                        if top_ok and bot_ok:
-                            c.line(lx, ry, lx, ry + row_h, lcol, 2)
-                        elif bot_ok:
-                            c.line(lx, gy_mid, lx, ry + row_h, lcol, 2)
-                        elif top_ok:
-                            c.line(lx, ry, lx, gy_mid, lcol, 2)
-            var ml = merge_to[vi]
-            if ml >= 0 and ml != my_l and vi + 1 < len(fidxs):
-                var x0 = cx + 12 + my_l * lane_step
-                var x1 = cx + 12 + ml * lane_step
-                c.line(x0, gy_mid, x1, ry + row_h, lcols[ml % 4], 2)
+            var my_l = gr.lane
             var gx = cx + 12 + my_l * lane_step
-            c.circle(gx, gy_mid, 3, th.accent if is_sel else lcols[my_l % 4])
+            var my_col = lcols[my_l % 6]
+
+            # 1) Pass-through lanes (straight full-row vertical lines)
+            for l in range(max_lane + 1):
+                if (gr.pass_mask & (1 << l)) != 0:
+                    var lx = Float32(cx + 12 + l * lane_step)
+                    c.line_f(lx, Float32(ry), lx, Float32(ry + row_h), lcols[l % 6], 2.0)
+
+            # 2) Incoming line on own lane (continues smoothly even when scrolled!)
+            if gr.in_self:
+                c.line_f(Float32(gx), Float32(ry), Float32(gx), Float32(gy_mid), my_col, 2.0)
+
+            # 3) Converging side lanes from top -> commit dot (smooth Bezier-like S-curve)
+            for l in range(max_lane + 1):
+                if (gr.conv_from_mask & (1 << l)) != 0:
+                    var x0 = Float32(cx + 12 + l * lane_step)
+                    var y0 = Float32(ry)
+                    var x1 = Float32(gx)
+                    var y1 = Float32(gy_mid)
+                    var dx = x1 - x0
+                    var dy = y1 - y0
+                    var cv = List[Float32]()
+                    cv.append(x0)
+                    cv.append(y0)
+                    cv.append(x0 + dx * Float32(0.12))
+                    cv.append(y0 + dy * Float32(0.30))
+                    cv.append(x0 + dx * Float32(0.50))
+                    cv.append(y0 + dy * Float32(0.52))
+                    cv.append(x0 + dx * Float32(0.88))
+                    cv.append(y0 + dy * Float32(0.76))
+                    cv.append(x1)
+                    cv.append(y1)
+                    c.poly(cv, lcols[l % 6], 2, False, False)
+
+            # 4) Outgoing primary parent edge (vertical if same lane, smooth S-curve if joining left lane)
+            if gr.p1_lane >= 0 and vi + 1 < len(fidxs):
+                if gr.p1_lane == my_l:
+                    c.line_f(Float32(gx), Float32(gy_mid), Float32(gx), Float32(ry + row_h), my_col, 2.0)
+                else:
+                    var x0 = Float32(gx)
+                    var y0 = Float32(gy_mid)
+                    var x1 = Float32(cx + 12 + gr.p1_lane * lane_step)
+                    var y1 = Float32(ry + row_h)
+                    var dx = x1 - x0
+                    var dy = y1 - y0
+                    var cv = List[Float32]()
+                    cv.append(x0)
+                    cv.append(y0)
+                    cv.append(x0 + dx * Float32(0.12))
+                    cv.append(y0 + dy * Float32(0.26))
+                    cv.append(x0 + dx * Float32(0.50))
+                    cv.append(y0 + dy * Float32(0.50))
+                    cv.append(x0 + dx * Float32(0.88))
+                    cv.append(y0 + dy * Float32(0.74))
+                    cv.append(x1)
+                    cv.append(y1)
+                    c.poly(cv, my_col, 2, False, False)
+
+            # 5) Outgoing merge parent edge (smooth S-curve to merged branch lane, zero extra stub!)
+            if gr.p2_lane >= 0 and gr.p2_lane != my_l and vi + 1 < len(fidxs):
+                var x0 = Float32(gx)
+                var y0 = Float32(gy_mid)
+                var x1 = Float32(cx + 12 + gr.p2_lane * lane_step)
+                var y1 = Float32(ry + row_h)
+                var dx = x1 - x0
+                var dy = y1 - y0
+                var mv = List[Float32]()
+                mv.append(x0)
+                mv.append(y0)
+                mv.append(x0 + dx * Float32(0.12))
+                mv.append(y0 + dy * Float32(0.26))
+                mv.append(x0 + dx * Float32(0.50))
+                mv.append(y0 + dy * Float32(0.50))
+                mv.append(x0 + dx * Float32(0.88))
+                mv.append(y0 + dy * Float32(0.74))
+                mv.append(x1)
+                mv.append(y1)
+                c.poly(mv, lcols[gr.p2_lane % 6], 2, False, False)
+
+            # 6) Commit node dot (always keeps branch lane color with crisp halo, matching PyCharm!)
+            var halo = th.active if is_sel else th.panel
+            if gr.is_merge:
+                c.circle_f(Float32(gx), Float32(gy_mid), Float32(4.4), halo, 0.0)
+                c.circle_f(Float32(gx), Float32(gy_mid), Float32(3.4), my_col, 1.9)
+            else:
+                c.circle_f(Float32(gx), Float32(gy_mid), Float32(4.2), halo, 0.0)
+                c.circle_f(Float32(gx), Float32(gy_mid), Float32(3.2), my_col, 0.0)
 
             # PyCharm-style Left Ref Pills (individual colored badges BEFORE subject!)
             var cur_x = cx + graph_w + 4
@@ -7269,9 +8800,7 @@ struct App(Movable):
                         lbl = substr(tok, 8, tok.byte_length())
                     elif is_tag:
                         lbl = substr(tok, 5, tok.byte_length())
-                    if lbl.byte_length() > 18:
-                        lbl = substr(lbl, 0, 17) + "…"
-                    var pw_pill = c.text_w(lbl, 10.5, 600) + (20 if is_head else 12)
+                    var pw_pill = min(112, c.text_w(lbl, 10.5, 600)) + (20 if is_head else 12)
                     if cur_x + pw_pill > max_subj_end - 80:
                         break
                     var p_bg = with_alpha(th.accent, 36)
@@ -7290,9 +8819,9 @@ struct App(Movable):
                     c.outline(cur_x, ry + 4, pw_pill, 16, p_bd, 4)
                     if is_head:
                         c.rect(cur_x + 5, ry + 9, 6, 6, 0xFFE5A93C, 1)
-                        c.text(lbl, cur_x + 14, ry + 4, pw_pill - 16, 16, 10.5, 600, p_fg, LEFT | VCENTER)
+                        c.text(lbl, cur_x + 14, ry + 4, pw_pill - 16, 16, 10.5, 600, p_fg, LEFT | VCENTER | ELLIPSIS)
                     else:
-                        c.text(lbl, cur_x + 5, ry + 4, pw_pill - 10, 16, 10.5, 600, p_fg, CENTER | VCENTER)
+                        c.text(lbl, cur_x + 5, ry + 4, pw_pill - 10, 16, 10.5, 600, p_fg, CENTER | VCENTER | ELLIPSIS)
                     cur_x += pw_pill + 5
                     pills_drawn += 1
 
@@ -7302,6 +8831,7 @@ struct App(Movable):
             if date_w > 0:
                 c.text(cm.date, cx + cw - date_w - 6, ry, date_w, row_h, 11.0, 400, th.text_dim, RIGHT | VCENTER)
             self.hits.append(Hit(cx + 2, ry, cw - 4, row_h, A_GIT_LOG_SELECT, ci))
+        c.unclip()
 
         # --- Pane 3: Right Changed Files + Commit Details
         if rw > 0:
@@ -7311,13 +8841,16 @@ struct App(Movable):
             var top_h = (h * 58) // 100
             c.line(rx, y + top_h, rx + rw, y + top_h, th.border)
             if self.git_log_sel < 0 or self.git_log_sel >= len(self.git.commits):
-                c.text("Select a commit to view changes", rx + 12, y, rw - 24, top_h, 12.0, 400, th.text_dim, CENTER | VCENTER | ELLIPSIS)
-                c.text("Commit details", rx + 12, y + top_h, rw - 24, h - top_h, 12.0, 400, th.text_dim, CENTER | VCENTER)
+                c.text(self._tr("Select a commit to view changes"), rx + 12, y, rw - 24, top_h, 12.0, 400, th.text_dim, CENTER | VCENTER | ELLIPSIS)
+                c.text(self._tr("Commit details"), rx + 12, y + top_h, rw - 24, h - top_h, 12.0, 400, th.text_dim, CENTER | VCENTER)
             else:
                 var sc = self.git.commits[self.git_log_sel].copy()
-                # Top right: changed files in selected commit
+                # Top right: changed files in selected commit + Diff button
                 var ncf = len(self.git_commit_changed)
-                c.text("Changed files (" + String(ncf) + ")", rx + 12, y + 6, rw - 24, 20, 11.5, 600, th.text_soft, LEFT | VCENTER)
+                var diff_lbl = self._tr("Diff")
+                var diff_w = c.text_w(diff_lbl, 12.5, 500) + 18
+                c.text(self._tr("Changed files (") + String(ncf) + ")", rx + 12, y + 6, rw - diff_w - 28, 20, 11.5, 600, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                self._btn(c, rx + rw - diff_w - 10, y + 4, diff_w, 22, A_GIT_SHOW_DIFF, -2, diff_lbl, 0, 0, True)
                 var cf_y = y + 28
                 var cf_h = max(16, top_h - 32)
                 var cf_vis = max(1, cf_h // 22)
@@ -7346,8 +8879,9 @@ struct App(Movable):
         var th = self.theme.copy()
         self._btn(c, x + 12, y + 5, 80, 24, A_EMIT_LLVM, 0, "LLVM IR", 0, 1 if not self.emit_is_asm else 0, self.has_tab() and not self.job_active())
         self._btn(c, x + 98, y + 5, 70, 24, A_EMIT_ASM, 0, "ASM", 0, 1 if self.emit_is_asm else 0, self.has_tab() and not self.job_active())
-        self._btn(c, x + 174, y + 5, 110, 24, A_EMIT_OPEN, 0, "Open in Editor", 0, 0, self.emit_path.byte_length() > 0)
-        c.text(self.emit_status, x + 296, y + 5, max(40, w - 310), 24, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+        self._btn(c, x + 174, y + 5, 152, 24, A_EMIT_OPEN, 0, self._tr("Open in Editor"), 0, 0, self.emit_path.byte_length() > 0)
+        var status = self.emit_status if self.emit_status.byte_length() > 0 else self._tr("Press LLVM IR or ASM to compile the active file.")
+        c.text(status, x + 338, y + 5, max(40, w - 352), 24, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
         c.line(x + 8, y + 34, x + w - 8, y + 34, th.border_soft)
         if self.emit_text.byte_length() == 0:
             return
@@ -7366,6 +8900,53 @@ struct App(Movable):
                 col = th.syn_func
             c.text(ln, x + 56, ly, w - 68, lh, 11.5, 400, col, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
             ly += lh
+
+    def _draw_todo_panel(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+        """PyCharm TODO Tool Window: filterable workspace TODO/FIXME/BUG/HACK list."""
+        var th = self.theme.copy()
+        var cur_path = self.tabs[self.active].path if self.has_tab() else ""
+        self._btn(c, x + 12, y + 5, 58, 24, A_TODO_FILTER, 0, self._tr("All"), 0, 1 if self.todo_filter == 0 else 0, True)
+        self._btn(c, x + 76, y + 5, 92, 24, A_TODO_FILTER, 1, self._tr("Current File"), 0, 1 if self.todo_filter == 1 else 0, self.has_tab())
+        self._btn(c, x + 174, y + 5, 86, 24, A_TODO_FILTER, 2, "FIXME/BUG", 0, 1 if self.todo_filter == 2 else 0, True)
+        self._btn(c, x + 266, y + 5, 76, 24, A_TODO_REFRESH, 0, self._tr("Refresh"), 0, 0, True)
+        c.line(x + 8, y + 34, x + w - 8, y + 34, th.border_soft)
+
+        var idxs = List[Int]()
+        for i in range(len(self.todos)):
+            var td = self.todos[i].copy()
+            if self.todo_filter == 1 and (cur_path.byte_length() == 0 or not path_eq(td.path, cur_path)):
+                continue
+            if self.todo_filter == 2 and td.tag != "FIXME" and td.tag != "BUG":
+                continue
+            idxs.append(i)
+
+        c.text(self._tr("Items: ") + String(len(idxs)), x + 354, y + 5, max(40, w - 368), 24, 11.5, 400, th.text_dim, LEFT | VCENTER)
+        if len(idxs) == 0:
+            c.text(self._tr("No TODO / FIXME comments matching filter."), x + 16, y + 48, w - 32, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
+            return
+
+        var row_h = 22
+        var list_y = y + 38
+        var vis = max(1, (h - 42) // row_h)
+        self.todo_scroll = clamp_int(self.todo_scroll, 0, max(0, len(idxs) - vis))
+        for k in range(self.todo_scroll, min(len(idxs), self.todo_scroll + vis)):
+            var ry = list_y + (k - self.todo_scroll) * row_h
+            var ti = idxs[k]
+            var td = self.todos[ti].copy()
+            if self._cur_hov(x + 6, ry, w - 12, row_h):
+                c.rect(x + 6, ry, w - 12, row_h, th.hover, 4)
+            var tcol = th.accent
+            if td.tag == "FIXME" or td.tag == "BUG":
+                tcol = th.error
+            elif td.tag == "HACK":
+                tcol = th.warning
+            c.rect(x + 12, ry + 3, 46, 16, with_alpha(tcol, 42), 4)
+            c.text(td.tag, x + 12, ry + 3, 46, 16, 9.5, 700, tcol, CENTER | VCENTER)
+            var loc = file_name(td.path) + ":" + String(td.line)
+            var lw = min(c.text_w(loc, 11.5, 500) + 14, max(80, w // 3))
+            c.text(loc, x + 66, ry, lw, row_h, 11.5, 500, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            c.text(td.text, x + 66 + lw, ry, max(20, w - 80 - lw), row_h, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            self.hits.append(Hit(x + 6, ry, w - 12, row_h, A_TODO_PICK, ti))
 
     # ------------------------------------------------------------ popup UI
 
@@ -7426,6 +9007,20 @@ struct App(Movable):
                 elif it.kind == 3:
                     c.text(it.label, 14, yy + 2, pw - 24, 18, 10.5, 600, th.text_dim, LEFT | VCENTER)
                     yy += 22
+                elif it.kind == 4 and self.popup_kind == POPUP_PROJECTS:
+                    var is_cur = self.project.root.byte_length() > 0 and path_eq(it.shortcut, self.project.root)
+                    if self.popup_hot == k and it.enabled:
+                        c.rect(4, yy, pw - 8, 36, th.active, 6)
+                    elif is_cur:
+                        c.rect(4, yy, pw - 8, 36, with_alpha(th.accent, 22), 6)
+                    var bcols = project_badge_colors(it.label)
+                    icons.project_badge(c, 12, yy + 7, 22, project_initials(it.label), bcols[0], bcols[1])
+                    var rw_p = pw - 68 if is_cur else pw - 52
+                    c.text(it.label, 42, yy + 2, rw_p, 18, 12.5, 600 if is_cur else 500, th.text, LEFT | VCENTER | ELLIPSIS)
+                    c.text(it.shortcut, 42, yy + 19, rw_p, 15, 10.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                    if is_cur:
+                        icons.draw_icon(c, icons.ICON_CHECK, pw - 18, yy + 18, 12, th.accent)
+                    yy += 38
                 else:
                     if self.popup_hot == k and it.enabled:
                         c.rect(4, yy, pw - 8, 26, th.active, 5)
@@ -7469,6 +9064,18 @@ struct App(Movable):
             self._draw_palette(c, pw, ph)
         elif self.popup_kind == POPUP_GIT_BRANCHES:
             self._draw_git_branches_popup(c, pw, ph)
+        elif self.popup_kind == POPUP_STRUCTURE:
+            self._draw_structure_popup(c, pw, ph)
+        elif self.popup_kind == POPUP_INTENTIONS:
+            self._draw_intentions_popup(c, pw, ph)
+        elif self.popup_kind == POPUP_BOOKMARKS:
+            self._draw_bookmarks_popup(c, pw, ph)
+        elif self.popup_kind == POPUP_FILE_INPUT:
+            self._draw_file_input_popup(c, pw, ph)
+        elif self.popup_kind == POPUP_DIFF:
+            self._draw_diff_popup(c, pw, ph)
+        elif self.popup_kind == POPUP_OPEN_PROJECT:
+            self._draw_open_project_popup(c, pw, ph)
         host.frame_end(1)
         if self.dump_path.byte_length() > 0:
             self._write_ui_dump()
@@ -7482,11 +9089,19 @@ struct App(Movable):
         cat_id: Int,
         indent: Int,
         is_group: Bool,
+        count: Int = 0,
     ) -> Int:
         var th = self.theme.copy()
         var q = str_strip(self.settings_search).lower()
-        if q.byte_length() > 0 and not is_group and str_find(label.lower(), q) < 0:
-            return y
+        var title = self._tr(label)
+        if count > 0:
+            title += " (" + String(count) + ")"
+        if q.byte_length() > 0 and not is_group:
+            var terms = label + " " + self.translations.get(label, label)
+            if cat_id == 0:
+                terms += " language язык english русский"
+            if str_find(terms.lower(), q) < 0:
+                return y
         var row_h = 26
         var sel = (not is_group) and (self.settings_cat == cat_id)
         var ix = 12 + indent * 14
@@ -7496,11 +9111,11 @@ struct App(Movable):
                 c.rect(8, y, nav_w - 16, row_h, th.active, 5)
             elif hov:
                 c.rect(8, y, nav_w - 16, row_h, th.hover, 5)
-            c.text(label, ix, y, nav_w - ix - 14, row_h, 12.0, 600 if sel else 400, th.text if sel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            c.text(title, ix, y, nav_w - ix - 14, row_h, 12.0, 600 if sel else 400, th.text if sel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
             self.popup_hits.append(Hit(8, y, nav_w - 16, row_h, A_SET_CAT, cat_id))
         else:
             icons.draw_icon(c, icons.ICON_CHEV_DOWN, ix + 3, y + row_h // 2, 8, th.text_dim)
-            c.text(label, ix + 13, y, nav_w - ix - 22, row_h, 11.5, 600, th.text, LEFT | VCENTER | ELLIPSIS)
+            c.text(title, ix + 13, y, nav_w - ix - 22, row_h, 11.5, 600, th.text, LEFT | VCENTER | ELLIPSIS)
         return y + row_h
 
     def _draw_settings(mut self, c: Canvas, pw: Int, ph: Int) -> None:
@@ -7516,12 +9131,16 @@ struct App(Movable):
         c.rect(1, 1, pw - 2, hdr_h, th.bg, 9)
         c.rect(1, hdr_h - 8, pw - 2, 9, th.bg, 0)
         c.line(1, hdr_h, pw - 1, hdr_h, th.border)
-        c.text("Settings", 16, 1, 200, hdr_h, 13.5, 600, th.text, LEFT | VCENTER)
+        c.text(self._tr("Settings"), 16, 1, 200, hdr_h, 13.5, 600, th.text, LEFT | VCENTER)
         var hovx = self.popup_hot == len(self.popup_hits)
         if hovx:
             c.rect(pw - 34, 7, 24, 24, th.hover, 5)
         icons.draw_icon(c, icons.ICON_CLOSE, pw - 22, 19, 11, th.text if hovx else th.text_soft)
         self.popup_hits.append(Hit(pw - 34, 7, 24, 24, A_DLG_CANCEL, 0))
+
+        c.text(self._tr("Interface language"), pw - 368, 1, 142, hdr_h, 12.0, 400, th.text_soft, RIGHT | VCENTER)
+        self._pbtn(c, pw - 214, 7, 78, 25, A_UI_LANGUAGE, 0, "English", 0, not self.settings.russian)
+        self._pbtn(c, pw - 130, 7, 78, 25, A_UI_LANGUAGE, 1, "Русский", 0, self.settings.russian)
 
         # Left navigation rail (PyCharm searchable tree)
         var body_y = hdr_h + 1
@@ -7538,7 +9157,7 @@ struct App(Movable):
         c.outline(sx, sy, sw, 28, th.accent if s_foc else th.border, 6)
         icons.draw_icon(c, icons.ICON_SEARCH, sx + 13, sy + 14, 12, th.text_dim)
         if self.settings_search.byte_length() == 0:
-            c.text("Search settings...", sx + 26, sy, sw - 34, 28, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+            c.text(self._tr("Search settings..."), sx + 26, sy, sw - 34, 28, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
         else:
             c.text(self.settings_search, sx + 26, sy, sw - 34, 28, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
         if s_foc and (self.frame_no // 30) % 2 == 0:
@@ -7559,9 +9178,8 @@ struct App(Movable):
         ty = self._draw_settings_tree_row(c, ty, nav_w, "Editor", -1, 0, True)
         ty = self._draw_settings_tree_row(c, ty, nav_w, "General", 2, 1, False)
         ty = self._draw_settings_tree_row(c, ty, nav_w, "Font", 3, 1, False)
-        var pl_lbl = "Plugins (" + String(inst_cnt) + ")" if inst_cnt > 0 else "Plugins"
-        ty = self._draw_settings_tree_row(c, ty, nav_w, pl_lbl, 4, 0, False)
-        var proj_lbl = "Project: " + (self.project.name() if self.project.root.byte_length() > 0 else "moJoJo")
+        ty = self._draw_settings_tree_row(c, ty, nav_w, "Plugins", 4, 0, False, inst_cnt)
+        var proj_lbl = self._tr("Project: ") + (self.project.name() if self.project.root.byte_length() > 0 else "moJoJo")
         ty = self._draw_settings_tree_row(c, ty, nav_w, proj_lbl, -1, 0, True)
         ty = self._draw_settings_tree_row(c, ty, nav_w, "Mojo Interpreter", 5, 1, False)
         ty = self._draw_settings_tree_row(c, ty, nav_w, "Tools", -1, 0, True)
@@ -7572,28 +9190,28 @@ struct App(Movable):
         # Right pane breadcrumb header (PyCharm style: Group > Page)
         var rx = nav_w + 22
         var rw = pw - rx - 22
-        var crumb = "Appearance & Behavior  ›  Appearance"
+        var crumb = self._tr("Appearance & Behavior  ›  Appearance")
         if self.settings_cat == 1:
-            crumb = "Keymap"
+            crumb = self._tr("Keymap")
         elif self.settings_cat == 2:
-            crumb = "Editor  ›  General"
+            crumb = self._tr("Editor  ›  General")
         elif self.settings_cat == 3:
-            crumb = "Editor  ›  Font"
+            crumb = self._tr("Editor  ›  Font")
         elif self.settings_cat == 4:
-            crumb = "Plugins"
+            crumb = self._tr("Plugins")
         elif self.settings_cat == 5:
-            crumb = proj_lbl + "  ›  Mojo Interpreter"
+            crumb = proj_lbl + self._tr("  ›  Mojo Interpreter")
         elif self.settings_cat == 6:
-            crumb = "Tools  ›  Terminal"
+            crumb = self._tr("Tools  ›  Terminal")
         elif self.settings_cat == 7:
-            crumb = "Version Control  ›  Git"
+            crumb = self._tr("Version Control  ›  Git")
         c.text(crumb, rx, body_y + 8, rw, 26, 13.5, 600, th.text, LEFT | VCENTER | ELLIPSIS)
         c.line(rx, body_y + 38, pw - 22, body_y + 38, th.border_soft)
         var cy0 = body_y + 48
 
         if self.settings_cat == 0:
             # Appearance & Behavior > Appearance
-            c.text("Theme", rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Theme"), rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
             var tx = rx
             var tty = cy0 + 24
             for ti in range(theme_count()):
@@ -7604,7 +9222,7 @@ struct App(Movable):
                 self._pbtn(c, tx, tty, bw, 26, A_DLG_THEME_NEXT, ti, theme_name(ti), 0, self.settings.theme == ti)
                 tx += bw + 8
             var ay = tty + 42
-            c.text("Accent Color (RRGGBB)", rx, ay, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Accent Color (RRGGBB)"), rx, ay, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
             var asy = ay + 24
             for pi in range(5):
                 var px = rx + pi * 30
@@ -7613,49 +9231,49 @@ struct App(Movable):
                 c.outline(px, asy + 2, 22, 22, th.text if th.accent == pc else th.border, 6)
                 self.popup_hits.append(Hit(px, asy + 2, 22, 22, A_ACCENT_PRESET, pi))
             self._field(c, rx + 162, asy, 108, 26, A_DLG_ACCENT_FIELD, self.edit_accent.copy(), 3)
-            self._pbtn(c, rx + 278, asy, 64, 26, A_DLG_ACCENT_APPLY, 0, "Apply", 0, False)
-            self._pbtn(c, rx + 348, asy, 64, 26, A_DLG_ACCENT_RESET, 0, "Reset", 0, False)
+            self._pbtn(c, rx + 278, asy, 78, 26, A_DLG_ACCENT_APPLY, 0, self._tr("Apply"), 0, False)
+            self._pbtn(c, rx + 362, asy, 70, 26, A_DLG_ACCENT_RESET, 0, self._tr("Reset"), 0, False)
             var uy = asy + 44
-            c.text("UI Options", rx, uy, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
-            c.text("Main Menu Bar (File, Edit, View, ...)", rx, uy + 28, 250, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
-            self._pbtn(c, rx + 260, uy + 28, 104, 26, A_TOGGLE_MENU_BAR, 0, "Shown" if self.menu_strip_open else "Hidden", 0, self.menu_strip_open)
-            c.text("Status Bar Breadcrumbs", rx, uy + 62, 250, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
-            self._pbtn(c, rx + 260, uy + 62, 104, 26, A_TOGGLE_BREADCRUMB, 0, "Shown" if self.settings.breadcrumbs else "Hidden", 0, self.settings.breadcrumbs)
+            c.text(self._tr("UI Options"), rx, uy, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Main Menu Bar (File, Edit, View, ...)"), rx, uy + 28, 250, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            self._pbtn(c, rx + 260, uy + 28, 104, 26, A_TOGGLE_MENU_BAR, 0, self._tr("Shown") if self.menu_strip_open else self._tr("Hidden"), 0, self.menu_strip_open)
+            c.text(self._tr("Status Bar Breadcrumbs"), rx, uy + 62, 250, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            self._pbtn(c, rx + 260, uy + 62, 104, 26, A_TOGGLE_BREADCRUMB, 0, self._tr("Shown") if self.settings.breadcrumbs else self._tr("Hidden"), 0, self.settings.breadcrumbs)
 
         elif self.settings_cat == 1:
             # Keymap (PyCharm pill keycaps table)
-            c.text("Windows Keymap  (PyCharm / JetBrains Compatible)", rx, cy0, rw, 20, 11.5, 500, th.text_soft, LEFT | VCENTER)
+            c.text(self._tr("Windows Keymap  (PyCharm / JetBrains Compatible)"), rx, cy0, rw, 20, 11.5, 500, th.text_soft, LEFT | VCENTER)
             var kacts = List[String]()
             var kkeys = List[String]()
-            kacts.append("Search Everywhere")
-            kkeys.append("Ctrl+E / Ctrl+Shift+A")
-            kacts.append("Settings")
+            kacts.append(self._tr("Search Everywhere"))
+            kkeys.append("Shift+Shift / Ctrl+E")
+            kacts.append(self._tr("File Structure Popup"))
+            kkeys.append("Ctrl+F12")
+            kacts.append(self._tr("Navigate Back / Forward"))
+            kkeys.append("Ctrl+Alt+Left / Right")
+            kacts.append(self._tr("Settings"))
             kkeys.append("Ctrl+Alt+S / Ctrl+,")
-            kacts.append("Run Current File / Stop")
+            kacts.append(self._tr("Run Current File / Stop"))
             kkeys.append("F5 / F9")
-            kacts.append("Build Executable / Run Built")
+            kacts.append(self._tr("Build Executable / Run Built"))
             kkeys.append("Ctrl+B / F6")
-            kacts.append("Code Completion")
-            kkeys.append("Ctrl+Space")
-            kacts.append("Quick Documentation")
-            kkeys.append("Ctrl+K")
-            kacts.append("Go to Declaration / Find Usages")
-            kkeys.append("F12 / Shift+F12")
-            kacts.append("Rename Symbol (Refactor)")
-            kkeys.append("F2")
-            kacts.append("Reformat Code")
-            kkeys.append("Ctrl+Alt+L")
-            kacts.append("Show Context Actions (Quick Fix)")
-            kkeys.append("Alt+Enter")
-            kacts.append("Toggle Line Comment")
-            kkeys.append("Ctrl+/")
-            kacts.append("Move Line Up / Down")
-            kkeys.append("Alt+Up / Alt+Down")
-            kacts.append("Undo / Redo")
-            kkeys.append("Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)")
-            kacts.append("Duplicate / Delete Line")
+            kacts.append(self._tr("Code Completion / Quick Doc"))
+            kkeys.append("Ctrl+Space / Ctrl+K")
+            kacts.append(self._tr("Go to Declaration / Usages"))
+            kkeys.append("Ctrl+Click / F12 / Shift+F12")
+            kacts.append(self._tr("Multi-Cursor Next / All"))
+            kkeys.append("Alt+J / Ctrl+Alt+Shift+J")
+            kacts.append(self._tr("Bookmarks Toggle / List"))
+            kkeys.append("F11 / Shift+F11")
+            kacts.append(self._tr("Rename Symbol / Optimize Imports"))
+            kkeys.append("F2 / Ctrl+Alt+O")
+            kacts.append(self._tr("Reformat Code / Context Actions"))
+            kkeys.append("Ctrl+Alt+L / Alt+Enter")
+            kacts.append(self._tr("Toggle Line Comment / Move Line"))
+            kkeys.append("Ctrl+/ / Alt+Up/Down")
+            kacts.append(self._tr("Duplicate / Delete Line"))
             kkeys.append("Ctrl+D / Ctrl+Shift+K")
-            kacts.append("Find / Replace / Find in Files")
+            kacts.append(self._tr("Find / Replace / Find in Files"))
             kkeys.append("Ctrl+F / Ctrl+H / Ctrl+Shift+F")
             var ky = cy0 + 28
             for i in range(len(kacts)):
@@ -7672,33 +9290,33 @@ struct App(Movable):
 
         elif self.settings_cat == 2:
             # Editor > General
-            c.text("Appearance & Navigation", rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
-            c.text("Show Editor Minimap", rx, cy0 + 30, 230, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
-            self._pbtn(c, rx + 240, cy0 + 30, 100, 26, A_TOGGLE_MINIMAP, 0, "Enabled" if self.minimap_on else "Disabled", 0, self.minimap_on)
-            c.text("Show Breadcrumbs in Status Bar", rx, cy0 + 64, 230, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
-            self._pbtn(c, rx + 240, cy0 + 64, 100, 26, A_TOGGLE_BREADCRUMB, 0, "Enabled" if self.settings.breadcrumbs else "Disabled", 0, self.settings.breadcrumbs)
-            c.text("Split Editor Vertically", rx, cy0 + 98, 230, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
-            self._pbtn(c, rx + 240, cy0 + 98, 100, 26, A_TOGGLE_SPLIT, 0, "On" if self.split_on else "Off", 0, self.split_on)
+            c.text(self._tr("Appearance & Navigation"), rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Show Editor Minimap"), rx, cy0 + 30, 230, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            self._pbtn(c, rx + 240, cy0 + 30, 100, 26, A_TOGGLE_MINIMAP, 0, self._tr("Enabled") if self.minimap_on else self._tr("Disabled"), 0, self.minimap_on)
+            c.text(self._tr("Show Breadcrumbs in Status Bar"), rx, cy0 + 64, 230, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            self._pbtn(c, rx + 240, cy0 + 64, 100, 26, A_TOGGLE_BREADCRUMB, 0, self._tr("Enabled") if self.settings.breadcrumbs else self._tr("Disabled"), 0, self.settings.breadcrumbs)
+            c.text(self._tr("Split Editor Vertically"), rx, cy0 + 98, 230, 26, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            self._pbtn(c, rx + 240, cy0 + 98, 100, 26, A_TOGGLE_SPLIT, 0, self._tr("On") if self.split_on else self._tr("Off"), 0, self.split_on)
             c.line(rx, cy0 + 140, rx + rw, cy0 + 140, th.border_soft)
-            c.text("Smart Keys & Code Intelligence (Active)", rx, cy0 + 152, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
-            c.text("• Smart Enter auto-indent after `:`, `(`, `[`, `{` and auto-dedent on `else:` / `return`", rx + 6, cy0 + 180, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
-            c.text("• Smart quote/bracket pairing and overtype (`\"\"`, `''`, `()`, `[]`, `{}`)", rx + 6, cy0 + 204, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
-            c.text("• Live stdlib & project autocomplete (`from`, `import`, `std.os.`, `self.`, type methods)", rx + 6, cy0 + 228, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
-            c.text("• Mouse-hover Quick-Doc cards, Code Vision usage counts, and symbol highlighting", rx + 6, cy0 + 252, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            c.text(self._tr("Smart Keys & Code Intelligence (Active)"), rx, cy0 + 152, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("• Smart Enter auto-indent after `:`, `(`, `[`, `{` and auto-dedent on `else:` / `return`"), rx + 6, cy0 + 180, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            c.text(self._tr("• Smart quote/bracket pairing and overtype (`\"\"`, `''`, `()`, `[]`, `{}`)"), rx + 6, cy0 + 204, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            c.text(self._tr("• Live stdlib & project autocomplete (`from`, `import`, `std.os.`, `self.`, type methods)"), rx + 6, cy0 + 228, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            c.text(self._tr("• Mouse-hover Quick-Doc cards, Code Vision usage counts, and symbol highlighting"), rx + 6, cy0 + 252, rw - 12, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
 
         elif self.settings_cat == 3:
             # Editor > Font (with live syntax-colored Mojo preview!)
-            c.text("Font", rx, cy0 + 2, 110, 26, 12.0, 500, th.text_soft, LEFT | VCENTER)
+            c.text(self._tr("Font"), rx, cy0 + 2, 110, 26, 12.0, 500, th.text_soft, LEFT | VCENTER)
             self._field(c, rx + 116, cy0 + 2, rw - 204, 26, A_DLG_FIELD_FONT, self.edit_font.copy(), 2)
-            self._pbtn(c, pw - 102, cy0 + 2, 80, 26, A_DLG_FONT_RESET, 0, "Default", 0, False)
-            c.text("Size", rx, cy0 + 40, 110, 26, 12.0, 500, th.text_soft, LEFT | VCENTER)
+            self._pbtn(c, pw - 102, cy0 + 2, 80, 26, A_DLG_FONT_RESET, 0, self._tr("Default"), 0, False)
+            c.text(self._tr("Size"), rx, cy0 + 40, 110, 26, 12.0, 500, th.text_soft, LEFT | VCENTER)
             self._pbtn(c, rx + 116, cy0 + 40, 30, 26, A_DLG_FONT_MINUS, 0, "-", 0, False)
             c.text(String(self.settings.font_size) + " px", rx + 150, cy0 + 40, 58, 26, 12.5, 600, th.text, CENTER | VCENTER)
             self._pbtn(c, rx + 212, cy0 + 40, 30, 26, A_DLG_FONT_PLUS, 0, "+", 0, False)
             # Live PyCharm-style Editor Preview Box
             var pvy = cy0 + 84
             var pvh = max(140, ph - foot_h - pvy - 18)
-            c.text("Live Preview", rx, pvy, rw, 18, 11.5, 600, th.text_soft, LEFT | VCENTER)
+            c.text(self._tr("Live Preview"), rx, pvy, rw, 18, 11.5, 600, th.text_soft, LEFT | VCENTER)
             c.rect(rx, pvy + 24, rw, pvh - 24, th.editor_bg, 8)
             c.outline(rx, pvy + 24, rw, pvh - 24, th.border, 8)
             var fs = Float32(clamp_int(self.settings.font_size, 10, 18))
@@ -7722,11 +9340,11 @@ struct App(Movable):
         elif self.settings_cat == 4:
             # Plugins (Exact PyCharm Marketplace | Installed split manager!)
             var tab_y = cy0 - 2
-            self._pbtn(c, rx, tab_y, 112, 28, A_PLUG_TAB, 0, "Marketplace", 0, self.plugin_tab == 0)
-            var inst_tab_lbl = "Installed (" + String(inst_cnt) + ")"
+            self._pbtn(c, rx, tab_y, 112, 28, A_PLUG_TAB, 0, self._tr("Marketplace"), 0, self.plugin_tab == 0)
+            var inst_tab_lbl = self._tr("Installed (") + String(inst_cnt) + ")"
             self._pbtn(c, rx + 118, tab_y, 116, 28, A_PLUG_TAB, 1, inst_tab_lbl, 0, self.plugin_tab == 1)
-            self._pbtn(c, rx + rw - 178, tab_y, 74, 28, A_PLUG_RELOAD, 0, "Reload", 0, False)
-            self._pbtn(c, rx + rw - 98, tab_y, 98, 28, A_PLUG_OPEN_DIR, 0, "Open Folder", 0, False)
+            self._pbtn(c, rx + rw - 178, tab_y, 74, 28, A_PLUG_RELOAD, 0, self._tr("Reload"), 0, False)
+            self._pbtn(c, rx + rw - 98, tab_y, 98, 28, A_PLUG_OPEN_DIR, 0, self._tr("Open Folder"), 0, False)
 
             var split_y = tab_y + 38
             var split_h = max(120, ph - foot_h - split_y - 12)
@@ -7746,9 +9364,9 @@ struct App(Movable):
                 idxs.append(k)
 
             if len(idxs) == 0:
-                var msg = "No installed plugins yet." if self.plugin_tab == 1 else "No matching plugins."
+                var msg = self._tr("No installed plugins yet.") if self.plugin_tab == 1 else self._tr("No matching plugins.")
                 c.text(msg, rx + 12, split_y + 18, list_w - 24, 24, 12.0, 400, th.text_dim, LEFT | VCENTER)
-                c.text("Switch to Marketplace to install one.", rx + 12, split_y + 42, list_w - 24, 36, 11.0, 400, th.text_dim, LEFT | WRAP)
+                c.text(self._tr("Switch to Marketplace to install one."), rx + 12, split_y + 42, list_w - 24, 36, 11.0, 400, th.text_dim, LEFT | WRAP)
             else:
                 if self.plugin_sel < 0 or self.plugin_sel >= len(idxs):
                     self.plugin_sel = 0
@@ -7769,7 +9387,7 @@ struct App(Movable):
                         ac = th.accent
                     icons.project_badge(c, rx + 10, ry + 10, 26, project_initials(pl.name), ac, th.surface)
                     c.text(pl.name, rx + 42, ry + 5, list_w - 52, 18, 12.0, 600 if is_sel else 500, th.text, LEFT | VCENTER | ELLIPSIS)
-                    var sub_lbl = pl.category + ("  •  Installed" if (pl.installed and pl.enabled) else ("  •  Disabled" if pl.installed else ""))
+                    var sub_lbl = pl.category + (self._tr("  •  Installed") if (pl.installed and pl.enabled) else (self._tr("  •  Disabled") if pl.installed else ""))
                     var sub_col = th.success if (pl.installed and pl.enabled) else (th.warning if pl.installed else th.text_dim)
                     c.text(sub_lbl, rx + 42, ry + 24, list_w - 52, 16, 10.5, 400, sub_col, LEFT | VCENTER | ELLIPSIS)
                     self.popup_hits.append(Hit(rx + 4, ry, list_w - 8, 46, A_PLUG_SELECT, li))
@@ -7792,17 +9410,17 @@ struct App(Movable):
                 # Action buttons row (Install / Disable / Enable / Run / Uninstall)
                 var by = split_y + 62
                 if not sp.installed:
-                    self._pbtn(c, dx + 14, by, 104, 28, A_PLUG_INSTALL, sel_k, "Install", 1, False)
+                    self._pbtn(c, dx + 14, by, 104, 28, A_PLUG_INSTALL, sel_k, self._tr("Install"), 1, False)
                 else:
-                    self._pbtn(c, dx + 14, by, 84, 28, A_PLUG_TOGGLE, sel_k, "Disable" if sp.enabled else "Enable", 0, False)
+                    self._pbtn(c, dx + 14, by, 84, 28, A_PLUG_TOGGLE, sel_k, self._tr("Disable") if sp.enabled else self._tr("Enable"), 0, False)
                     if sp.enabled:
-                        self._pbtn(c, dx + 104, by, 76, 28, A_PLUG_RUN, sel_k, "Run", 1, False)
-                        self._pbtn(c, dx + 186, by, 86, 28, A_PLUG_REMOVE, sel_k, "Uninstall", 0, False)
+                        self._pbtn(c, dx + 104, by, 76, 28, A_PLUG_RUN, sel_k, self._tr("Run"), 1, False)
+                        self._pbtn(c, dx + 186, by, 86, 28, A_PLUG_REMOVE, sel_k, self._tr("Uninstall"), 0, False)
                     else:
-                        self._pbtn(c, dx + 104, by, 86, 28, A_PLUG_REMOVE, sel_k, "Uninstall", 0, False)
+                        self._pbtn(c, dx + 104, by, 86, 28, A_PLUG_REMOVE, sel_k, self._tr("Uninstall"), 0, False)
 
                 c.line(dx + 14, by + 40, dx + dw - 14, by + 40, th.border_soft)
-                c.text("Overview", dx + 14, by + 48, dw - 28, 20, 12.0, 600, th.text, LEFT | VCENTER)
+                c.text(self._tr("Overview"), dx + 14, by + 48, dw - 28, 20, 12.0, 600, th.text, LEFT | VCENTER)
                 c.text(sp.description, dx + 14, by + 70, dw - 28, 66, 11.5, 400, th.text_soft, LEFT | WRAP)
 
                 # Command / Action info box
@@ -7810,70 +9428,93 @@ struct App(Movable):
                 var box_h = max(56, split_y + split_h - box_y - 12)
                 c.rect(dx + 14, box_y, dw - 28, box_h, th.editor_bg, 6)
                 c.outline(dx + 14, box_y, dw - 28, box_h, th.border_soft, 6)
-                c.text("Action: " + sp.action_label + "  [" + sp.kind + "]", dx + 22, box_y + 8, dw - 44, 18, 11.0, 600, th.accent, LEFT | VCENTER | ELLIPSIS)
-                var loc = sp.dir_path if sp.installed else "Will install to %APPDATA%\\moJoJo\\plugins\\" + sp.id
+                c.text(self._tr("Action: ") + sp.action_label + "  [" + sp.kind + "]", dx + 22, box_y + 8, dw - 44, 18, 11.0, 600, th.accent, LEFT | VCENTER | ELLIPSIS)
+                var loc = sp.dir_path if sp.installed else self._tr("Will install to %APPDATA%\\moJoJo\\plugins\\") + sp.id
                 c.text(loc, dx + 22, box_y + 28, dw - 44, max(20, box_h - 34), 10.5, 400, th.text_dim, LEFT | WRAP, FONT_MONO)
 
         elif self.settings_cat == 5:
             # Project > Mojo Interpreter
-            c.text("Build Configuration", rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Build Configuration"), rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
             self._pbtn(c, rx, cy0 + 26, 150, 28, A_DLG_CONFIG_DEBUG, 0, "Debug (-O0 -g1)", 0, self.settings.config == 0)
             self._pbtn(c, rx + 158, cy0 + 26, 150, 28, A_DLG_CONFIG_RELEASE, 0, "Release (-O3)", 0, self.settings.config == 1)
-            c.text("Mojo SDK Path (mojo.cmd)", rx, cy0 + 72, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Mojo SDK Path (mojo.cmd)"), rx, cy0 + 72, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
             self._field(c, rx, cy0 + 98, rw - 92, 28, A_DLG_FIELD_SDK, self.edit_sdk.copy(), 1)
-            self._pbtn(c, pw - 106, cy0 + 98, 84, 28, A_DLG_BROWSE_SDK, 0, "Browse...", 0, False)
+            self._pbtn(c, pw - 106, cy0 + 98, 84, 28, A_DLG_BROWSE_SDK, 0, self._tr("Browse..."), 0, False)
             var sc = th.success if (self.sdk.found and self.sdk.runtime_found) else (th.warning if self.sdk.found else th.error)
-            var stxt = "Detected: " + self.sdk.mojo_cmd if self.sdk.found else "Not found — set path or add to PATH"
+            var stxt = self._tr("Detected: ") + self.sdk.mojo_cmd if self.sdk.found else self._tr("Not found — set path or add to PATH")
             c.circle(rx + 5, cy0 + 146, 4, sc)
             c.text(stxt, rx + 16, cy0 + 136, rw - 120, 20, 11.5, 400, sc, LEFT | VCENTER | ELLIPSIS)
-            self._pbtn(c, pw - 120, cy0 + 134, 98, 26, A_DLG_AUTODETECT, 0, "Auto-detect", 0, False)
+            self._pbtn(c, pw - 120, cy0 + 134, 98, 26, A_DLG_AUTODETECT, 0, self._tr("Auto-detect"), 0, False)
             c.line(rx, cy0 + 178, rx + rw, cy0 + 178, th.border_soft)
-            c.text("Automatic Mojo Installation", rx, cy0 + 190, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
-            c.text("Don't have Mojo installed on this PC? Install Pixi + official Modular Mojo automatically and wire mojo.cmd into moJoJo.", rx, cy0 + 214, rw, 36, 11.5, 400, th.text_soft, LEFT | WRAP)
-            self._pbtn(c, rx, cy0 + 258, 174, 30, A_INSTALL_MOJO, 0, "Install Mojo SDK", 1, False)
+            c.text(self._tr("Automatic Mojo Installation"), rx, cy0 + 190, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Don't have Mojo installed on this PC? Install Pixi + official Modular Mojo automatically and wire mojo.cmd into moJoJo."), rx, cy0 + 214, rw, 36, 11.5, 400, th.text_soft, LEFT | WRAP)
+            self._pbtn(c, rx, cy0 + 258, 174, 30, A_INSTALL_MOJO, 0, self._tr("Install Mojo SDK"), 1, False)
 
         elif self.settings_cat == 6:
             # Tools > Terminal
-            c.text("Application Settings", rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
-            c.text("Shell path", rx, cy0 + 30, 110, 28, 12.0, 500, th.text_soft, LEFT | VCENTER)
+            c.text(self._tr("Application Settings"), rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Shell path"), rx, cy0 + 30, 110, 28, 12.0, 500, th.text_soft, LEFT | VCENTER)
             self._pbtn(c, rx + 116, cy0 + 30, 116, 28, A_DLG_SHELL, 1, "PowerShell", 0, self.settings.shell == 1)
             self._pbtn(c, rx + 240, cy0 + 30, 100, 28, A_DLG_SHELL, 0, "cmd.exe", 0, self.settings.shell == 0)
-            c.text("Integrated terminal runs via Windows ConPTY in the active project root.", rx, cy0 + 74, rw, 22, 11.5, 400, th.text_dim, LEFT | VCENTER)
+            c.text(self._tr("Integrated terminal runs via Windows ConPTY in the active project root."), rx, cy0 + 74, rw, 22, 11.5, 400, th.text_dim, LEFT | VCENTER)
 
         else:
             # Version Control > Git
-            c.text("Git Integration", rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
-            var gstatus = ("Repository active — branch: " + self.git.branch) if self.git.is_repo else "Current project is not a Git repository."
+            c.text(self._tr("Git Integration"), rx, cy0, rw, 20, 12.0, 600, th.text, LEFT | VCENTER)
+            var gstatus = (self._tr("Repository active — branch: ") + self.git.branch) if self.git.is_repo else self._tr("Current project is not a Git repository.")
             c.text(gstatus, rx, cy0 + 28, rw, 22, 12.0, 500, th.success if self.git.is_repo else th.text_dim, LEFT | VCENTER)
             if self.git.is_repo:
-                c.text("Modified / untracked files: " + String(len(self.git.files)), rx, cy0 + 54, rw, 20, 11.5, 400, th.text_soft, LEFT | VCENTER)
-            self._pbtn(c, rx, cy0 + 86, 126, 28, A_GIT_REFRESH, 0, "Refresh Status", 0, False)
+                c.text(self._tr("Modified / untracked files: ") + String(len(self.git.files)), rx, cy0 + 54, rw, 20, 11.5, 400, th.text_soft, LEFT | VCENTER)
+            self._pbtn(c, rx, cy0 + 86, 126, 28, A_GIT_REFRESH, 0, self._tr("Refresh Status"), 0, False)
 
         # PyCharm Footer (Cancel / Apply / OK)
         c.line(1, ph - foot_h, pw - 1, ph - foot_h, th.border)
-        self._pbtn(c, pw - 278, ph - 39, 82, 28, A_DLG_CANCEL, 0, "Cancel", 0, False)
-        self._pbtn(c, pw - 188, ph - 39, 82, 28, A_DLG_APPLY, 0, "Apply", 0, False)
+        self._pbtn(c, pw - 278, ph - 39, 82, 28, A_DLG_CANCEL, 0, self._tr("Cancel"), 0, False)
+        self._pbtn(c, pw - 188, ph - 39, 82, 28, A_DLG_APPLY, 0, self._tr("Apply"), 0, False)
         self._pbtn(c, pw - 98, ph - 39, 80, 28, A_DLG_OK, 0, "OK", 1, False)
 
     def _draw_palette(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()
         c.rect(0, 0, pw, ph, th.panel, 10)
         c.outline(0, 0, pw, ph, th.border, 10)
-        # Search header
-        icons.draw_icon(c, icons.ICON_SEARCH, 24, 26, 15, th.text_soft)
+        # PyCharm Search Everywhere scope tabs (All | Files | Symbols | Actions)
+        var snames = List[String]()
+        snames.append(self._tr("All"))
+        snames.append(self._tr("Files"))
+        snames.append(self._tr("Symbols"))
+        snames.append(self._tr("Actions"))
+        var sx0 = 14
+        for si in range(len(snames)):
+            var sw_t = c.text_w(snames[si], 11.5, 600) + 18
+            var act = self.palette_scope == si
+            var shov = self.popup_mx >= sx0 and self.popup_mx < sx0 + sw_t and self.popup_my >= 8 and self.popup_my < 30
+            if act:
+                c.rect(sx0, 8, sw_t, 22, th.active, 5)
+                c.rect(sx0 + 4, 28, sw_t - 8, 2, th.accent, 0)
+            elif shov:
+                c.rect(sx0, 8, sw_t, 22, th.hover, 5)
+            c.text(snames[si], sx0, 8, sw_t, 22, 11.5, 600 if act else 400, th.text if act else th.text_soft, CENTER | VCENTER)
+            self.popup_hits.append(Hit(sx0, 8, sw_t, 22, A_PALETTE_SCOPE, si))
+            sx0 += sw_t + 4
+        c.text(self._tr("Tab to switch"), pw - 110, 8, 96, 22, 10.5, 400, th.text_dim, RIGHT | VCENTER)
+        c.line(0, 35, pw, 35, th.border_soft)
+
+        # Search input row
+        self.popup_hits.append(Hit(12, 38, pw - 24, 36, A_PALETTE_FIELD, 0))
+        icons.draw_icon(c, icons.ICON_SEARCH, 24, 56, 15, th.text_soft)
         if self.palette_query.byte_length() == 0:
-            c.text("Search files, symbols, and actions...", 44, 10, pw - 60, 32, 13.5, 400, th.text_dim, LEFT | VCENTER)
+            c.text(self._tr("Search files, symbols, and actions..."), 44, 40, pw - 60, 32, 13.5, 400, th.text_dim, LEFT | VCENTER)
         else:
-            c.text(self.palette_query, 44, 10, pw - 60, 32, 13.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+            c.text(self.palette_query, 44, 40, pw - 60, 32, 13.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
         if (self.frame_no // 30) % 2 == 0 and self.palette_query.byte_length() > 0:
             var cx = min(pw - 20, 44 + c.text_w(self.palette_query, 13.5, 400) + 1)
-            c.rect(cx, 17, 2, 18, th.accent, 1)
+            c.rect(cx, 47, 2, 18, th.accent, 1)
         elif (self.frame_no // 30) % 2 == 0:
-            c.rect(40, 17, 2, 18, th.accent, 1)
-        c.line(0, 48, pw, 48, th.border_soft)
-        var yy = 54
+            c.rect(40, 47, 2, 18, th.accent, 1)
+        c.line(0, 76, pw, 76, th.border_soft)
+        var yy = 82
         if len(self.palette_items) == 0:
-            c.text("No matching results", 20, yy + 10, pw - 40, 24, 12.5, 400, th.text_dim, CENTER | VCENTER)
+            c.text(self._tr("No matching results"), 20, yy + 10, pw - 40, 24, 12.5, 400, th.text_dim, CENTER | VCENTER)
             return
         for k in range(min(len(self.palette_items), 12)):
             var it = self.palette_items[k].copy()
@@ -7893,17 +9534,231 @@ struct App(Movable):
             c.text(it.title, 40, yy, min(tw + 6, pw - 150), 28, 12.5, 500, th.text, LEFT | VCENTER | ELLIPSIS)
             if it.subtitle.byte_length() > 0:
                 var sx = 40 + min(tw + 14, pw - 150)
-                c.text(it.subtitle, sx, yy, max(20, pw - sx - 96), 28, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                c.text(it.subtitle, sx, yy, max(20, pw - sx - 110), 28, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
             if it.shortcut.byte_length() > 0:
-                c.text(it.shortcut, pw - 96, yy, 80, 28, 11.0, 400, th.text_dim, RIGHT | VCENTER)
+                c.text(it.shortcut, pw - 110, yy, 94, 28, 10.5, 400, th.text_dim, RIGHT | VCENTER)
             self.popup_hits.append(Hit(8, yy, pw - 16, 28, A_PALETTE_PICK, k))
             yy += 29
+
+    def _draw_structure_popup(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        """PyCharm Ctrl+F12 Floating File Structure Popup."""
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        var fname = self.tabs[self.active].name if self.has_tab() else self._tr("Structure")
+        icons.draw_icon(c, icons.ICON_STRUCTURE, 22, 22, 14, th.accent)
+        c.text(fname + self._tr("  —  File Structure"), 38, 8, pw - 110, 28, 13.0, 600, th.text, LEFT | VCENTER | ELLIPSIS)
+        c.text("Ctrl+F12", pw - 74, 8, 60, 28, 10.5, 400, th.text_dim, RIGHT | VCENTER)
+        c.line(0, 40, pw, 40, th.border_soft)
+        # Filter input bar
+        c.rect(12, 48, pw - 24, 26, th.editor_bg, 6)
+        c.outline(12, 48, pw - 24, 26, th.accent, 6)
+        self.popup_hits.append(Hit(12, 48, pw - 24, 26, A_PALETTE_FIELD, 0))
+        if self.struct_query.byte_length() == 0:
+            c.text(self._tr("Type to filter symbols..."), 20, 48, pw - 40, 26, 12.0, 400, th.text_dim, LEFT | VCENTER)
+        else:
+            c.text(self.struct_query, 20, 48, pw - 40, 26, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        var yy = 84
+        if len(self.struct_filtered) == 0:
+            c.text(self._tr("No matching symbols in file"), 20, yy + 16, pw - 40, 24, 12.0, 400, th.text_dim, CENTER | VCENTER)
+            return
+        var max_rows = max(1, (ph - yy - 12) // 26)
+        for k in range(min(len(self.struct_filtered), max_rows)):
+            var sym = self.outline[self.struct_filtered[k]].copy()
+            var sel = k == self.popup_hot
+            if sel:
+                c.rect(8, yy, pw - 16, 25, th.active, 5)
+            var ix0 = 16 + sym.depth * 18
+            var bs = "f"
+            var bc = th.syn_func
+            if sym.kind == SYM_STRUCT:
+                bs = "S"
+                bc = th.syn_type
+            elif sym.kind == SYM_VAR:
+                bs = "v"
+                bc = th.syn_self
+            elif sym.kind == SYM_ALIAS:
+                bs = "c"
+                bc = th.syn_decorator
+            c.rect(ix0, yy + 5, 14, 14, with_alpha(bc, 48), 4)
+            c.text(bs, ix0, yy + 5, 14, 14, 10.0, 700, bc, CENTER | VCENTER)
+            c.text(sym.name, ix0 + 20, yy, pw - ix0 - 80, 25, 12.0, 600 if sel else 400, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            c.text(":" + String(sym.line), pw - 62, yy, 48, 25, 11.0, 400, th.text_dim, RIGHT | VCENTER, FONT_MONO)
+            self.popup_hits.append(Hit(8, yy, pw - 16, 25, A_STRUCT_POPUP_PICK, k))
+            yy += 26
+
+    def _draw_intentions_popup(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        """PyCharm Alt+Enter Lightbulb Context Actions Popup."""
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 8)
+        c.outline(0, 0, pw, ph, th.border, 8)
+        c.rect(1, 1, pw - 2, 28, th.bg, 7)
+        c.line(1, 29, pw - 1, 29, th.border_soft)
+        c.circle(16, 15, 5, th.warning)
+        c.text(self._tr("Context Actions"), 28, 1, pw - 100, 28, 11.5, 600, th.text, LEFT | VCENTER)
+        c.text("Alt+Enter", pw - 74, 1, 62, 28, 10.5, 400, th.text_dim, RIGHT | VCENTER)
+        var yy = 34
+        for k in range(min(len(self.intentions), 8)):
+            var it = self.intentions[k].copy()
+            var sel = k == self.popup_hot
+            if sel:
+                c.rect(6, yy, pw - 12, 32, th.active, 5)
+            var bcol = th.accent
+            var tag = "*"
+            if it.kind == INT_FIXIT:
+                bcol = th.error
+                tag = "!"
+            elif it.kind == INT_AUTO_IMPORT or it.kind == INT_C_AUTO_INCLUDE:
+                bcol = th.success
+                tag = "+"
+            elif it.kind == INT_C_ADD_PRAGMA_ONCE or it.kind == INT_C_ADD_HEADER_GUARD or it.kind == INT_C_CONVERT_GUARD or it.kind == INT_C_WRAP_EXTERN_C:
+                bcol = th.warning
+                tag = "#"
+            c.rect(12, yy + 8, 16, 16, with_alpha(bcol, 48), 4)
+            c.text(tag, 12, yy + 8, 16, 16, 10.5, 700, bcol, CENTER | VCENTER)
+            c.text(it.title, 34, yy + 1, pw - 46, 17, 12.0, 600 if sel else 500, th.text, LEFT | VCENTER | ELLIPSIS)
+            c.text(it.subtitle, 34, yy + 16, pw - 46, 14, 10.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            self.popup_hits.append(Hit(6, yy, pw - 12, 32, A_INTENTION_PICK, k))
+            yy += 34
+
+    def _draw_bookmarks_popup(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        """PyCharm Shift+F11 Bookmarks Popup."""
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        c.text(self._tr("Bookmarks (") + String(len(self.bookmarks)) + ")", 18, 10, pw - 96, 26, 13.5, 700, th.text, LEFT | VCENTER)
+        c.text(self._tr("F11 toggle"), pw - 110, 10, 94, 26, 11.0, 400, th.text_dim, RIGHT | VCENTER)
+        c.line(0, 42, pw, 42, th.border_soft)
+        if len(self.bookmarks) == 0:
+            c.text(self._tr("No bookmarks yet. Press F11 or click editor gutter to add one."), 18, 60, pw - 36, 40, 12.0, 400, th.text_dim, CENTER | WRAP)
+            return
+        var yy = 48
+        for k in range(min(len(self.bookmarks), 10)):
+            var bm = self.bookmarks[k].copy()
+            var sel = k == self.popup_hot
+            if sel:
+                c.rect(8, yy, pw - 16, 30, th.active, 6)
+            c.rect(16, yy + 8, 8, 14, th.warning, 2)
+            var loc = file_name(bm.path) + ":" + String(bm.line)
+            var lw = min(c.text_w(loc, 12.0, 600) + 12, 180)
+            c.text(loc, 32, yy, lw, 30, 12.0, 600, th.text, LEFT | VCENTER | ELLIPSIS)
+            c.text(bm.preview, 32 + lw, yy, max(20, pw - 74 - lw), 30, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            icons.draw_icon(c, icons.ICON_CLOSE, pw - 22, yy + 15, 10, th.text_dim)
+            self.popup_hits.append(Hit(8, yy, pw - 42, 30, A_BOOKMARK_PICK, k))
+            self.popup_hits.append(Hit(pw - 34, yy + 3, 24, 24, A_BOOKMARK_DEL, k))
+            yy += 32
+
+    def _draw_file_input_popup(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        """PyCharm New File / New Directory / Rename modal dialog."""
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        var title = self._tr("New File")
+        var btn_lbl = self._tr("Create")
+        if self.file_input_mode == 2:
+            title = self._tr("New Directory")
+        elif self.file_input_mode == 3:
+            title = self._tr("Rename")
+            btn_lbl = self._tr("Rename")
+        c.text(title, 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
+        var hovx = self.popup_hot == len(self.popup_hits)
+        if hovx:
+            c.rect(pw - 36, 13, 24, 24, th.hover, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, pw - 24, 25, 11, th.text_soft)
+        self.popup_hits.append(Hit(pw - 36, 13, 24, 24, A_FILE_INPUT_CLOSE, 0))
+        c.text(self.file_input_base, 20, 38, pw - 40, 18, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        c.rect(20, 62, pw - 40, 30, th.editor_bg, 6)
+        c.outline(20, 62, pw - 40, 30, th.accent, 6)
+        var ph_txt = "module.mojo" if self.file_input_mode == 1 else ("folder_name" if self.file_input_mode == 2 else "new_name")
+        if self.file_input_text.byte_length() == 0:
+            c.text(ph_txt, 29, 62, pw - 58, 30, 12.5, 400, th.text_dim, LEFT | VCENTER)
+        else:
+            c.text(self.file_input_text, 29, 62, pw - 58, 30, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        if (self.frame_no // 30) % 2 == 0:
+            var cx = min(pw - 28, 29 + c.text_w(self.file_input_text, 12.5, 400) + 1)
+            c.rect(cx, 68, 2, 18, th.accent, 1)
+        self.popup_hits.append(Hit(20, 62, pw - 40, 30, A_FILE_INPUT_FIELD, 0))
+        if self.file_input_msg.byte_length() > 0:
+            c.text(self.file_input_msg, 20, 98, pw - 40, 18, 11.0, 500, th.warning, LEFT | VCENTER)
+        self._pbtn(c, 20, ph - 38, 84, 26, A_FILE_INPUT_CLOSE, 0, self._tr("Cancel"), 0, False)
+        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_FILE_INPUT_APPLY, 0, btn_lbl, 1, False)
+
+    def _draw_diff_popup(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        """PyCharm-style Colorized Unified Git Diff Viewer Popup."""
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        var hdr_h = 38
+        c.rect(1, 1, pw - 2, hdr_h, th.bg, 9)
+        c.line(1, hdr_h, pw - 1, hdr_h, th.border)
+        icons.draw_icon(c, icons.ICON_GIT, 20, 20, 14, th.accent)
+        c.text(self.diff_title, 36, 1, pw - 96, hdr_h, 13.0, 600, th.text, LEFT | VCENTER | ELLIPSIS)
+        var hovx = self.popup_hot == len(self.popup_hits)
+        if hovx:
+            c.rect(pw - 34, 7, 24, 24, th.hover, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, pw - 22, 19, 11, th.text_soft)
+        self.popup_hits.append(Hit(pw - 34, 7, 24, 24, A_DIFF_CLOSE, 0))
+
+        var lines = split_lines(self.diff_content)
+        var lh = 18
+        var body_y = hdr_h + 4
+        var body_h = max(40, ph - hdr_h - 32)
+        var rows = max(1, body_h // lh)
+        self.diff_scroll = clamp_int(self.diff_scroll, 0, max(0, len(lines) - rows))
+        c.clip(4, body_y, pw - 8, body_h)
+        var ly = body_y
+        for i in range(self.diff_scroll, min(len(lines), self.diff_scroll + rows)):
+            var ln = trim_cr(lines[i])
+            var col = th.editor_fg
+            if starts_with(ln, "+") and not starts_with(ln, "+++"):
+                c.rect(4, ly, pw - 8, lh, with_alpha(th.success, 34), 0)
+                col = th.success
+            elif starts_with(ln, "-") and not starts_with(ln, "---"):
+                c.rect(4, ly, pw - 8, lh, with_alpha(th.error, 34), 0)
+                col = th.error
+            elif starts_with(ln, "@@"):
+                c.rect(4, ly, pw - 8, lh, with_alpha(th.accent, 28), 0)
+                col = th.accent
+            elif starts_with(ln, "diff ") or starts_with(ln, "index ") or starts_with(ln, "---") or starts_with(ln, "+++"):
+                col = th.text_soft
+            c.text(String(i + 1), 8, ly, 36, lh, 10.5, 400, th.text_dim, RIGHT | VCENTER, FONT_MONO)
+            c.text(ln, 52, ly, pw - 62, lh, 12.0, 400, col, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            ly += lh
+        c.unclip()
+        c.line(1, ph - 26, pw - 1, ph - 26, th.border_soft)
+        c.text(self._tr("Scroll wheel or Up/Down/PgUp/PgDn to browse  •  ") + String(len(lines)) + self._tr(" lines  •  Esc to close"), 14, ph - 24, pw - 28, 22, 10.5, 400, th.text_dim, LEFT | VCENTER)
+
+    def _draw_open_project_popup(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        """PyCharm 'Open Project' modal: This Window / New Window / Cancel."""
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        c.text(self._tr("Open Project"), 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
+        var hovx = self.popup_hot == len(self.popup_hits)
+        if hovx:
+            c.rect(pw - 36, 13, 24, 24, th.hover, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, pw - 24, 25, 11, th.text_soft)
+        self.popup_hits.append(Hit(pw - 36, 13, 24, 24, A_OPEN_PROJ_CANCEL, 0))
+        c.line(1, 44, pw - 1, 44, th.border_soft)
+
+        var pname = file_name(self.pending_open_project)
+        if pname.byte_length() == 0:
+            pname = self.pending_open_project
+        var bcols = project_badge_colors(pname)
+        icons.project_badge(c, 20, 60, 32, project_initials(pname), bcols[0], bcols[1])
+        c.text(self._tr("How would you like to open '") + pname + "'?", 64, 57, pw - 82, 22, 13.0, 600, th.text, LEFT | VCENTER | ELLIPSIS)
+        c.text(self.pending_open_project, 64, 80, pw - 82, 18, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+
+        c.line(1, ph - 52, pw - 1, ph - 52, th.border_soft)
+        self._pbtn(c, 20, ph - 40, 82, 28, A_OPEN_PROJ_CANCEL, 0, self._tr("Cancel"), 0, False)
+        self._pbtn(c, pw - 236, ph - 40, 104, 28, A_OPEN_PROJ_NEW, 0, self._tr("New Window"), 0, False)
+        self._pbtn(c, pw - 124, ph - 40, 104, 28, A_OPEN_PROJ_THIS, 0, self._tr("This Window"), 1, False)
 
     def _draw_goto(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()
         c.rect(0, 0, pw, ph, th.panel_alt, 10)
         c.outline(0, 0, pw, ph, th.border, 10)
-        c.text("Go to Line", 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
+        c.text(self._tr("Go to Line"), 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
         var hovx = self.popup_hot == len(self.popup_hits)
         if hovx:
             c.rect(pw - 36, 13, 24, 24, th.hover, 5)
@@ -7912,17 +9767,17 @@ struct App(Movable):
         c.rect(20, 46, pw - 40, 30, th.editor_bg, 6)
         c.outline(20, 46, pw - 40, 30, th.accent, 6)
         if self.goto_text.byte_length() == 0:
-            c.text("Line number", 29, 46, pw - 58, 30, 12.5, 400, th.text_dim, LEFT | VCENTER)
+            c.text(self._tr("Line or line:column"), 29, 46, pw - 58, 30, 12.5, 400, th.text_dim, LEFT | VCENTER)
         else:
             c.text(self.goto_text, 29, 46, pw - 58, 30, 12.5, 400, th.text, LEFT | VCENTER)
         if (self.frame_no // 30) % 2 == 0:
             var cx = min(pw - 28, 29 + c.text_w(self.goto_text, 12.5, 400) + 1)
             c.rect(cx, 52, 2, 18, th.accent, 1)
         self.popup_hits.append(Hit(20, 46, pw - 40, 30, A_GOTO_FIELD, 0))
-        var hint = self.goto_msg if self.goto_msg.byte_length() > 0 else ("Lines 1 – " + String(scintilla.get_line_count()))
+        var hint = self.goto_msg if self.goto_msg.byte_length() > 0 else (self._tr("Lines 1 – ") + String(scintilla.get_line_count()))
         c.text(hint, 20, 82, pw - 40, 18, 11.0, 400, th.warning if self.goto_msg.byte_length() > 0 else th.text_dim, LEFT | VCENTER)
-        self._pbtn(c, 20, ph - 38, 84, 26, A_GOTO_CLOSE, 0, "Cancel", 0, False)
-        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_GOTO_APPLY, 0, "Go", 1, False)
+        self._pbtn(c, 20, ph - 38, 84, 26, A_GOTO_CLOSE, 0, self._tr("Cancel"), 0, False)
+        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_GOTO_APPLY, 0, self._tr("Go"), 1, False)
 
     def _draw_complete(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()
@@ -7965,16 +9820,16 @@ struct App(Movable):
             var sel = self.complete_items[self.popup_hot].copy()
             var ssig = sel.signature if sel.signature.byte_length() > 0 else sel.name
             self._draw_colored_sig(c, ssig, 12, dy + 6, pw - 24, 18, 11.0)
-            var dtxt = sel.doc if sel.doc.byte_length() > 0 else ("Defined in " + sel.path)
+            var dtxt = sel.doc if sel.doc.byte_length() > 0 else (self._tr("Defined in ") + sel.path)
             c.text(dtxt, 12, dy + 25, pw - 24, 36, 11.0, 400, th.text_soft, LEFT | WRAP)
         c.line(10, ph - 21, pw - 10, ph - 21, th.border_soft)
-        var ctx_lbl = "Tab / Enter to insert  •  Up/Down to browse docs  •  Esc to close"
+        var ctx_lbl = self._tr("Tab / Enter to insert  •  Up/Down to browse docs  •  Esc to close")
         if self.complete_ctx == 1:
-            ctx_lbl = "Mojo packages & modules  •  Tab / Enter to insert"
+            ctx_lbl = self._tr("Mojo packages & modules  •  Tab / Enter to insert")
         elif self.complete_ctx == 2:
-            ctx_lbl = "Package exports  •  Tab / Enter to insert"
+            ctx_lbl = self._tr("Package exports  •  Tab / Enter to insert")
         elif self.complete_ctx == 3:
-            ctx_lbl = "Members & methods  •  Tab / Enter to insert"
+            ctx_lbl = self._tr("Members & methods  •  Tab / Enter to insert")
         c.text(ctx_lbl, 12, ph - 19, pw - 24, 16, 10.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
 
     def _draw_sig(mut self, c: Canvas, pw: Int, ph: Int) -> None:
@@ -7982,7 +9837,7 @@ struct App(Movable):
         c.rect(0, 0, pw, ph, th.panel_alt, 8)
         c.outline(0, 0, pw, ph, th.border, 8)
         self._draw_colored_sig(c, self.sig_sym.signature, 12, 8, pw - 24, 22, 12.0)
-        c.text("arg " + String(self.sig_arg + 1) + "  •  " + file_name(self.sig_sym.path) + ":" + String(self.sig_sym.line), 12, 30, pw - 24, 18, 10.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        c.text(self._tr("arg ") + String(self.sig_arg + 1) + "  •  " + file_name(self.sig_sym.path) + ":" + String(self.sig_sym.line), 12, 30, pw - 24, 18, 10.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
 
     def _draw_colored_sig(self, c: Canvas, sig: String, x0: Int, y: Int, max_w: Int, h: Int, size: Float32) -> None:
         """Render a Mojo signature with PyCharm-style syntax coloring (keywords, func, types)."""
@@ -8066,13 +9921,13 @@ struct App(Movable):
         var th = self.theme.copy()
         c.rect(0, 0, pw, ph, th.panel_alt, 10)
         c.outline(0, 0, pw, ph, th.border, 10)
-        c.text("Rename Symbol", 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
+        c.text(self._tr("Rename Symbol"), 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
         var hovx = self.popup_hot == len(self.popup_hits)
         if hovx:
             c.rect(pw - 36, 13, 24, 24, th.hover, 5)
         icons.draw_icon(c, icons.ICON_CLOSE, pw - 24, 25, 11, th.text_soft)
         self.popup_hits.append(Hit(pw - 36, 13, 24, 24, A_RENAME_CLOSE, 0))
-        c.text("Rename \"" + self.rename_old + "\" in .mojo files:", 20, 42, pw - 40, 18, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        c.text(self._tr("Rename \"") + self.rename_old + self._tr("\" in .mojo files:"), 20, 42, pw - 40, 18, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
         c.rect(20, 66, pw - 40, 30, th.editor_bg, 6)
         c.outline(20, 66, pw - 40, 30, th.accent, 6)
         c.text(self.rename_text, 29, 66, pw - 58, 30, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
@@ -8082,14 +9937,14 @@ struct App(Movable):
         self.popup_hits.append(Hit(20, 66, pw - 40, 30, A_RENAME_FIELD, 0))
         if self.rename_msg.byte_length() > 0:
             c.text(self.rename_msg, 20, 102, pw - 40, 18, 11.0, 400, th.warning, LEFT | VCENTER)
-        self._pbtn(c, 20, ph - 38, 84, 26, A_RENAME_CLOSE, 0, "Cancel", 0, False)
-        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_RENAME_APPLY, 0, "Refactor", 1, False)
+        self._pbtn(c, 20, ph - 38, 84, 26, A_RENAME_CLOSE, 0, self._tr("Cancel"), 0, False)
+        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_RENAME_APPLY, 0, self._tr("Refactor"), 1, False)
 
     def _draw_clone(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()
         c.rect(0, 0, pw, ph, th.panel_alt, 10)
         c.outline(0, 0, pw, ph, th.border, 10)
-        c.text("Clone Git Repository", 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
+        c.text(self._tr("Clone Git Repository"), 20, 12, pw - 60, 26, 13.5, 700, th.text, LEFT | VCENTER)
         var hovx = self.popup_hot == len(self.popup_hits)
         if hovx:
             c.rect(pw - 36, 13, 24, 24, th.hover, 5)
@@ -8102,10 +9957,10 @@ struct App(Movable):
         else:
             c.text(self.clone_text, 29, 48, pw - 58, 30, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
         self.popup_hits.append(Hit(20, 48, pw - 40, 30, A_CLONE_FIELD, 0))
-        var hint = self.clone_msg if self.clone_msg.byte_length() > 0 else "Clones into the last project folder."
+        var hint = self.clone_msg if self.clone_msg.byte_length() > 0 else self._tr("Clones into the last project folder.")
         c.text(hint, 20, 84, pw - 40, 18, 11.0, 400, th.accent if self.clone_busy else th.text_dim, LEFT | VCENTER | ELLIPSIS)
-        self._pbtn(c, 20, ph - 38, 84, 26, A_CLONE_CLOSE, 0, "Cancel", 0, False)
-        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_CLONE_APPLY, 0, "Clone", 1, False)
+        self._pbtn(c, 20, ph - 38, 84, 26, A_CLONE_CLOSE, 0, self._tr("Cancel"), 0, False)
+        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_CLONE_APPLY, 0, self._tr("Clone"), 1, False)
 
     def _draw_about(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()
@@ -8113,20 +9968,20 @@ struct App(Movable):
         c.outline(0, 0, pw, ph, th.border, 10)
         icons.logo(c, 48, 48, 48)
         c.text("moJoJo", 86, 22, pw - 110, 30, 22.0, 700, th.text, LEFT | VCENTER)
-        c.text("Version " + APP_VERSION + "  (Release)", 86, 52, pw - 110, 20, 12.0, 500, th.accent, LEFT | VCENTER)
+        c.text(self._tr("Version ") + APP_VERSION + self._tr("  (Release)"), 86, 52, pw - 110, 20, 12.0, 500, th.accent, LEFT | VCENTER)
         c.line(24, 92, pw - 24, 92, th.border_soft)
-        c.text("Native Mojo IDE for Windows x64.", 24, 106, pw - 48, 22, 12.5, 600, th.text, LEFT | VCENTER)
-        c.text("UI, editor glue, index, Git & palette written in Mojo.", 24, 130, pw - 48, 20, 12.0, 400, th.text_soft, LEFT | VCENTER)
-        c.text("Host: C++ Direct2D / DirectWrite / ConPTY / Scintilla 5.7", 24, 152, pw - 48, 20, 11.5, 400, th.text_soft, LEFT | VCENTER)
-        c.text("Mojo 1.4  •  Scintilla BSD License", 24, 178, pw - 48, 18, 11.0, 400, th.text_dim, LEFT | VCENTER)
+        c.text(self._tr("Native Mojo IDE for Windows x64."), 24, 106, pw - 48, 22, 12.5, 600, th.text, LEFT | VCENTER)
+        c.text(self._tr("UI, editor glue, index, Git & palette written in Mojo."), 24, 130, pw - 48, 20, 12.0, 400, th.text_soft, LEFT | VCENTER)
+        c.text(self._tr("Host: C++ Direct2D / DirectWrite / ConPTY / Scintilla 5.7"), 24, 152, pw - 48, 20, 11.5, 400, th.text_soft, LEFT | VCENTER)
+        c.text(self._tr("Mojo 1.4  •  Scintilla BSD License"), 24, 178, pw - 48, 18, 11.0, 400, th.text_dim, LEFT | VCENTER)
         self._pbtn(c, 24, ph - 46, 116, 30, A_GITHUB, 0, "GitHub", 0, False)
-        self._pbtn(c, pw - 108, ph - 46, 84, 30, A_DLG_ABOUT_CLOSE, 0, "Close", 1, False)
+        self._pbtn(c, pw - 108, ph - 46, 84, 30, A_DLG_ABOUT_CLOSE, 0, self._tr("Close"), 1, False)
 
     # ------------------------------------------------------- welcome window
 
     def _show_welcome(mut self) -> None:
         if not self.welcome_on:
-            if not host.welcome_create("Welcome to moJoJo", 860, 560):
+            if not host.welcome_create(self._tr("Welcome to moJoJo"), 860, 560):
                 return
             _load_app_icon()
             self.welcome_on = True
@@ -8185,10 +10040,10 @@ struct App(Movable):
         c.text("v" + APP_VERSION, 72, 46, 130, 16, 11.5, 400, th.text_dim, LEFT | VCENTER)
 
         var ntabs = List[String]()
-        ntabs.append("Projects")
-        ntabs.append("New Project")
-        ntabs.append("Customize")
-        ntabs.append("About")
+        ntabs.append(self._tr("Projects"))
+        ntabs.append(self._tr("New Project"))
+        ntabs.append(self._tr("Customize"))
+        ntabs.append(self._tr("About"))
         for i in range(len(ntabs)):
             var ny = 92 + i * 36
             var sel = self.welcome_tab == i
@@ -8200,10 +10055,15 @@ struct App(Movable):
             c.text(ntabs[i], 24, ny, nav_w - 48, 30, 13.0, 600 if sel else 400, th.text if sel else th.text_soft, LEFT | VCENTER)
             self._add_hit(12, ny, nav_w - 24, 30, A_WEL_TAB, i)
 
+        # Keep both language names readable regardless of the current locale.
+        if wh >= 336:
+            self._btn(c, 16, wh - 76, 90, 28, A_UI_LANGUAGE, 0, "English", 0, 0 if self.settings.russian else 1, True)
+            self._btn(c, 114, wh - 76, 90, 28, A_UI_LANGUAGE, 1, "Русский", 0, 1 if self.settings.russian else 0, True)
+
         # Bottom SDK pill on welcome sidebar
         var sc = th.success if (self.sdk.found and self.sdk.runtime_found) else (th.warning if self.sdk.found else th.error)
         c.circle(24, wh - 24, 4, sc)
-        c.text("Mojo SDK ready" if self.sdk.found else "Mojo SDK missing", 36, wh - 34, nav_w - 48, 20, 11.5, 500, sc, LEFT | VCENTER)
+        c.text(self._tr("Mojo SDK ready") if self.sdk.found else self._tr("Mojo SDK missing"), 36, wh - 34, nav_w - 48, 20, 11.5, 500, sc, LEFT | VCENTER)
         self._add_hit(12, wh - 38, nav_w - 24, 28, A_START_SDK, 0)
 
         # Right content area
@@ -8211,19 +10071,19 @@ struct App(Movable):
         var cw = ww - cx - 28
         if self.welcome_tab == 0:
             # Top action row + filter box
-            c.rect(cx, 26, max(120, cw - 294), 30, th.bg, 7)
-            c.outline(cx, 26, max(120, cw - 294), 30, th.accent if self.welcome_filter_focus else th.border, 7)
+            c.rect(cx, 26, max(120, cw - 324), 30, th.bg, 7)
+            c.outline(cx, 26, max(120, cw - 324), 30, th.accent if self.welcome_filter_focus else th.border, 7)
             icons.draw_icon(c, icons.ICON_SEARCH, cx + 15, 41, 13, th.text_dim)
             if self.welcome_filter.byte_length() == 0:
-                c.text("Search projects", cx + 30, 26, max(60, cw - 332), 30, 12.0, 400, th.text_dim, LEFT | VCENTER)
+                c.text(self._tr("Search projects"), cx + 30, 26, max(60, cw - 362), 30, 12.0, 400, th.text_dim, LEFT | VCENTER)
             else:
-                c.text(self.welcome_filter, cx + 30, 26, max(60, cw - 332), 30, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
-            self._add_hit(cx, 26, max(120, cw - 294), 30, A_WEL_FILTER, 0)
+                c.text(self.welcome_filter, cx + 30, 26, max(60, cw - 362), 30, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+            self._add_hit(cx, 26, max(120, cw - 324), 30, A_WEL_FILTER, 0)
 
-            var bx = ww - 28 - 282
-            self._btn(c, bx, 26, 98, 30, A_START_NEW, 0, "New File", 0, 1, True)
-            self._btn(c, bx + 104, 26, 84, 30, A_START_FOLDER, 0, "Open", 0, 0, True)
-            self._btn(c, bx + 194, 26, 88, 30, A_START_CLONE, 0, "Clone", 0, 0, True)
+            var bx = ww - 28 - 312
+            self._btn(c, bx, 26, 98, 30, A_START_NEW, 0, self._tr("New File"), 0, 1, True)
+            self._btn(c, bx + 104, 26, 84, 30, A_START_FOLDER, 0, self._tr("Open"), 0, 0, True)
+            self._btn(c, bx + 194, 26, 118, 30, A_START_CLONE, 0, self._tr("Clone"), 0, 0, True)
 
             c.line(cx, 72, ww - 28, 72, th.border_soft)
             var rec = recent_list(self.settings)
@@ -8251,19 +10111,19 @@ struct App(Movable):
                 ry += 56
                 shown += 1
             if shown == 0:
-                c.text("No recent projects yet.", cx, 140, cw, 28, 14.0, 500, th.text_soft, CENTER | VCENTER)
-                c.text("Create a file, open a folder, or clone a Git repository to start.", cx, 168, cw, 22, 12.0, 400, th.text_dim, CENTER | VCENTER)
+                c.text(self._tr("No recent projects yet."), cx, 140, cw, 28, 14.0, 500, th.text_soft, CENTER | VCENTER)
+                c.text(self._tr("Create a file, open a folder, or clone a Git repository to start."), cx, 168, cw, 22, 12.0, 400, th.text_dim, CENTER | VCENTER)
         elif self.welcome_tab == 1:
-            c.text("New Mojo Project", cx, 26, cw, 30, 18.0, 700, th.text, LEFT | VCENTER)
+            c.text(self._tr("New Mojo Project"), cx, 26, cw, 30, 18.0, 700, th.text, LEFT | VCENTER)
             c.line(cx, 66, ww - 28, 66, th.border_soft)
             var tnames = List[String]()
-            tnames.append("Hello World")
-            tnames.append("Benchmark")
-            tnames.append("Package (lib + main)")
+            tnames.append(self._tr("Hello World"))
+            tnames.append(self._tr("Benchmark"))
+            tnames.append(self._tr("Package (lib + main)"))
             var tdescs = List[String]()
-            tdescs.append("Minimal Mojo executable entry point (main.mojo).")
-            tdescs.append("High-resolution perf_counter_ns timing template.")
-            tdescs.append("Multi-file project demonstrating relative imports.")
+            tdescs.append(self._tr("Minimal Mojo executable entry point (main.mojo)."))
+            tdescs.append(self._tr("High-resolution perf_counter_ns timing template."))
+            tdescs.append(self._tr("Multi-file project demonstrating relative imports."))
             var ty = 86
             for i in range(3):
                 var hov = self._cur_hov(cx, ty, cw, 68)
@@ -8274,11 +10134,11 @@ struct App(Movable):
                 c.text(tdescs[i], cx + 60, ty + 36, cw - 160, 18, 11.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
                 self._add_hit(cx, ty, cw, 68, A_START_TEMPLATE, i)
                 ty += 80
-            self._btn(c, cx, ty + 8, 180, 34, A_START_OPEN, 0, "Open Existing File...", icons.ICON_OPEN, 0, True)
+            self._btn(c, cx, ty + 8, 180, 34, A_START_OPEN, 0, self._tr("Open Existing File..."), icons.ICON_OPEN, 0, True)
         elif self.welcome_tab == 2:
-            c.text("Customize", cx, 26, cw, 30, 18.0, 700, th.text, LEFT | VCENTER)
+            c.text(self._tr("Customize"), cx, 26, cw, 30, 18.0, 700, th.text, LEFT | VCENTER)
             c.line(cx, 66, ww - 28, 66, th.border_soft)
-            c.text("Color Theme", cx, 88, cw, 20, 13.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Color Theme"), cx, 88, cw, 20, 13.0, 600, th.text, LEFT | VCENTER)
             var tx = cx
             var ty = 116
             for ti in range(theme_count()):
@@ -8288,21 +10148,21 @@ struct App(Movable):
                 self._btn(c, tx, ty, 128, 30, A_DLG_THEME_NEXT, ti, theme_name(ti), 0, 1 if self.settings.theme == ti else 0, True)
                 tx += 136
             var fy = ty + 54
-            c.text("Editor Font Size", cx, fy, 160, 28, 13.0, 600, th.text, LEFT | VCENTER)
+            c.text(self._tr("Editor Font Size"), cx, fy, 160, 28, 13.0, 600, th.text, LEFT | VCENTER)
             self._btn(c, cx + 168, fy, 32, 28, A_DLG_FONT_MINUS, 0, "-", 0, 0, True)
             c.text(String(self.settings.font_size) + " px", cx + 206, fy, 64, 28, 13.0, 600, th.text, CENTER | VCENTER)
             self._btn(c, cx + 276, fy, 32, 28, A_DLG_FONT_PLUS, 0, "+", 0, 0, True)
             c.text("Mojo SDK", cx, fy + 54, cw, 20, 13.0, 600, th.text, LEFT | VCENTER)
-            c.text(self.sdk.mojo_cmd if self.sdk.found else "Not configured", cx, fy + 76, cw - 120, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
-            self._btn(c, cx, fy + 108, 164, 30, A_START_SDK, 0, "Configure SDK...", icons.ICON_GEAR, 0, True)
-            self._btn(c, cx + 174, fy + 108, 164, 30, A_INSTALL_MOJO, 0, "Install Mojo SDK", icons.ICON_RUN, 1, True)
+            c.text(self.sdk.mojo_cmd if self.sdk.found else self._tr("Not configured"), cx, fy + 76, cw - 120, 22, 11.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            self._btn(c, cx, fy + 108, 164, 30, A_START_SDK, 0, self._tr("Configure SDK..."), icons.ICON_GEAR, 0, True)
+            self._btn(c, cx + 174, fy + 108, 164, 30, A_INSTALL_MOJO, 0, self._tr("Install Mojo SDK"), icons.ICON_RUN, 1, True)
         else:
-            c.text("About moJoJo", cx, 26, cw, 30, 18.0, 700, th.text, LEFT | VCENTER)
+            c.text(self._tr("About moJoJo"), cx, 26, cw, 30, 18.0, 700, th.text, LEFT | VCENTER)
             c.line(cx, 66, ww - 28, 66, th.border_soft)
             c.text("moJoJo v" + APP_VERSION, cx, 92, cw, 26, 16.0, 700, th.text, LEFT | VCENTER)
-            c.text("A native Mojo IDE for Windows x64 inspired by PyCharm New UI.", cx, 122, cw, 22, 12.5, 400, th.text_soft, LEFT | VCENTER)
-            c.text("Built with Mojo 1.4, Direct2D, DirectWrite, ConPTY & Scintilla 5.7.", cx, 148, cw, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
-            self._btn(c, cx, 194, 150, 32, A_GITHUB, 0, "Open on GitHub", 0, 0, True)
+            c.text(self._tr("A native Mojo IDE for Windows x64 inspired by PyCharm New UI."), cx, 122, cw, 22, 12.5, 400, th.text_soft, LEFT | VCENTER)
+            c.text(self._tr("Built with Mojo 1.4, Direct2D, DirectWrite, ConPTY & Scintilla 5.7."), cx, 148, cw, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
+            self._btn(c, cx, 194, 150, 32, A_GITHUB, 0, self._tr("Open on GitHub"), 0, 0, True)
 
         self.welcome_drawing = False
         host.frame_end(2)
@@ -8323,16 +10183,20 @@ def run_app() raises:
     host.set_min_size(760, 500)
     _load_app_icon()
     var app = App(st, detect_sdk(st.sdk_path))
+    host.set_ui_language(st.russian, app._tr("Welcome to moJoJo"))
     app._sync_frame_colors()
     _ = host.sci_create()
     host.sci_show(False)
     app.reconfigure_editor()
-    app._restore_session()
-    app._open_cli()
-    if crashed_last_run():
-        app._recover_after_crash()
+    var cli_opened = False
+    if app._has_cli_targets():
+        cli_opened = app._open_cli()
+    else:
+        app._restore_session()
+        if crashed_last_run():
+            app._recover_after_crash()
     write_lock()
-    if len(app.tabs) == 0:
+    if len(app.tabs) == 0 and app.project.root.byte_length() == 0 and not cli_opened:
         app._show_welcome()
     else:
         host.main_show(True)

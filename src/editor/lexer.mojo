@@ -5,8 +5,9 @@ Style ids (mapped to colors by src/editor/scintilla.mojo):
 6 function definition, 7 decorator, 8 self, 9 number.
 """
 
-from std.collections import List
+from std.collections import List, Set
 from src.core.util import substr, split_lines
+from src.core.paths import ext_lower
 
 comptime ST_DEFAULT = 0
 comptime ST_KEYWORD = 1
@@ -324,3 +325,467 @@ def lex(text: String) -> LexResult:
         i += 1
 
     return LexResult(starts^, lengths^, styles^, line_count)
+
+
+def _is_cpp_keyword(word: String) -> Bool:
+    if word == "if" or word == "else" or word == "for" or word == "while" or word == "do":
+        return True
+    if word == "switch" or word == "case" or word == "default" or word == "break" or word == "continue":
+        return True
+    if word == "return" or word == "struct" or word == "class" or word == "enum" or word == "namespace":
+        return True
+    if word == "static" or word == "const" or word == "constexpr" or word == "inline" or word == "extern":
+        return True
+    if word == "auto" or word == "void" or word == "bool" or word == "int" or word == "float":
+        return True
+    if word == "double" or word == "char" or word == "long" or word == "short" or word == "unsigned":
+        return True
+    if word == "signed" or word == "true" or word == "false" or word == "nullptr" or word == "sizeof":
+        return True
+    if word == "new" or word == "delete" or word == "try" or word == "catch" or word == "throw":
+        return True
+    if word == "using" or word == "typedef" or word == "template" or word == "typename" or word == "public":
+        return True
+    if word == "private" or word == "protected" or word == "virtual" or word == "override" or word == "volatile":
+        return True
+    return False
+
+
+def _word_set(words: String) -> Set[String]:
+    var result = Set[String]()
+    for word in words.split(" "):
+        result.add(String(word))
+    return result^
+
+
+def _lex_code(text: String, language: String) -> LexResult:
+    """Share the byte scanner for C-family code, JS/TS and SQL."""
+    var sql = language == "SQL"
+    var script = language == "JavaScript" or language == "TypeScript"
+    var cpp = not script and not sql
+    var keywords = Set[String]()
+    var types = Set[String]()
+    if script:
+        var words = String(
+            "as async await break case catch class const continue debugger default delete do "
+            "else export extends false finally for from function get if import in instanceof "
+            "let new null of return set static super switch throw true try typeof undefined "
+            "var void while with yield"
+        )
+        if language == "TypeScript":
+            words += (
+                " abstract asserts constructor declare enum implements infer interface is keyof "
+                "module namespace override private protected public readonly satisfies type unique"
+            )
+            types = _word_set("any bigint boolean never number object string symbol unknown")
+        keywords = _word_set(words)
+    elif sql:
+        keywords = _word_set(
+            "add all alter and any as asc begin between by cascade case cast check column commit "
+            "conflict constraint create cross database default delete desc distinct do drop else "
+            "end except exists false fetch first following foreign from full function grant group "
+            "having if in index inner insert intersect into is join key left like limit natural "
+            "not null nulls offset on or order outer over partition preceding primary procedure "
+            "recursive references replace returning revoke right rollback rows schema select set "
+            "table then transaction true truncate union unique update using values view when where "
+            "window with"
+        )
+        types = _word_set(
+            "bigint bit blob bool boolean char date datetime decimal double float int integer json "
+            "jsonb numeric nvarchar real serial smallint text time timestamp uuid varchar"
+        )
+    var starts = List[Int32]()
+    var lengths = List[Int32]()
+    var styles = List[Int32]()
+    var n = text.byte_length()
+    var p = text.unsafe_ptr()
+    var i = 0
+    var line_count = 1
+    var at_line_start = True
+    while i < n:
+        var c = Int(p[i])
+        if c == 10:
+            line_count += 1
+            at_line_start = True
+            i += 1
+            continue
+        if c == 32 or c == 9 or c == 13:
+            i += 1
+            continue
+        # SQL uses -- for comments. In JS and C++, -- is a decrement.
+        var marker = 45 if sql else 47
+        if c == marker and i + 1 < n and Int(p[i + 1]) == marker:
+            var j = i + 2
+            while j < n and Int(p[j]) != 10:
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_COMMENT)
+            i = j
+            at_line_start = False
+            continue
+        # /* block comment */
+        if c == 47 and i + 1 < n and Int(p[i + 1]) == 42:
+            var j = i + 2
+            while j < n:
+                if Int(p[j]) == 10:
+                    line_count += 1
+                if Int(p[j]) == 42 and j + 1 < n and Int(p[j + 1]) == 47:
+                    j += 2
+                    break
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_COMMENT)
+            i = j
+            at_line_start = False
+            continue
+        # #preprocessor directive
+        if cpp and c == 35 and at_line_start:
+            var j = i + 1
+            while j < n and (_is_alnum(Int(p[j])) or Int(p[j]) == 32 or Int(p[j]) == 9):
+                if j > i + 1 and (Int(p[j]) == 32 or Int(p[j]) == 9):
+                    break
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_DECORATOR)
+            i = j
+            at_line_start = False
+            continue
+        # String or char literal (with optional L"..." prefix)
+        var qoff = 0
+        if cpp and (c == 76 or c == 117 or c == 85) and i + 1 < n and (Int(p[i + 1]) == 34 or Int(p[i + 1]) == 39):
+            qoff = 1
+        if c == 34 or c == 39 or qoff > 0 or (not cpp and c == 96):
+            var q = Int(p[i + qoff])
+            var j = i + qoff + 1
+            while j < n:
+                var d = Int(p[j])
+                if not sql and d == 92 and j + 1 < n:
+                    if Int(p[j + 1]) == 10:
+                        line_count += 1
+                    j += 2
+                    continue
+                if d == q:
+                    j += 1
+                    if sql and j < n and Int(p[j]) == q:  # doubled quote
+                        j += 1
+                        continue
+                    break
+                if d == 10:
+                    if not sql and q != 96:  # JS template literals span lines
+                        break
+                    line_count += 1
+                j += 1
+            var style = ST_TYPE if sql and q != 39 else ST_STRING
+            _add(starts, lengths, styles, i, j - i, style)
+            i = j
+            at_line_start = False
+            continue
+        if _is_digit(c) or (c == 46 and i + 1 < n and _is_digit(Int(p[i + 1]))):
+            var j = i + 1
+            while j < n:
+                var d = Int(p[j])
+                if _is_alnum(d) or d == 46:
+                    j += 1
+                elif (d == 43 or d == 45) and (Int(p[j - 1]) == 101 or Int(p[j - 1]) == 69):
+                    j += 1
+                else:
+                    break
+            _add(starts, lengths, styles, i, j - i, ST_NUMBER)
+            i = j
+            at_line_start = False
+            continue
+        if script and c == 64:  # @decorator
+            var j = i + 1
+            while j < n and (_is_alnum(Int(p[j])) or Int(p[j]) >= 128 or Int(p[j]) == 46):
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_DECORATOR)
+            i = j
+            at_line_start = False
+            continue
+        if _is_alpha(c) or c >= 128 or (script and c == 36):
+            var j = i
+            while j < n and (_is_alnum(Int(p[j])) or Int(p[j]) >= 128 or (not cpp and Int(p[j]) == 36)):
+                j += 1
+            var w = substr(text, i, j)
+            if sql:
+                w = w.lower()
+            var style = ST_DEFAULT
+            if (_is_cpp_keyword(w) if cpp else w in keywords):
+                style = ST_KEYWORD
+            elif not sql and w == "this":
+                style = ST_SELF
+            elif cpp and (w == "std" or w == "size_t" or w == "uint64_t" or w == "uint32_t" or w == "int32_t" or w == "int64_t"):
+                style = ST_TYPE
+            elif not cpp and w in types:
+                style = ST_TYPE
+            else:
+                var k = j
+                while k < n and (Int(p[k]) == 32 or Int(p[k]) == 9):
+                    k += 1
+                if k < n and Int(p[k]) == 40:
+                    style = ST_FUNC
+                elif not sql and Int(p[i]) >= 65 and Int(p[i]) <= 90:
+                    style = ST_TYPE
+            _add(starts, lengths, styles, i, j - i, style)
+            i = j
+            at_line_start = False
+            continue
+        if not cpp and _is_operator(c):
+            _add(starts, lengths, styles, i, 1, ST_OPERATOR)
+        at_line_start = False
+        i += 1
+    return LexResult(starts^, lengths^, styles^, line_count)
+
+
+def _lex_json(text: String) -> LexResult:
+    var starts = List[Int32]()
+    var lengths = List[Int32]()
+    var styles = List[Int32]()
+    var n = text.byte_length()
+    var p = text.unsafe_ptr()
+    var i = 0
+    var line_count = 1
+    while i < n:
+        var c = Int(p[i])
+        if c == 10:
+            line_count += 1
+            i += 1
+            continue
+        if c == 34:
+            var j = i + 1
+            while j < n:
+                var d = Int(p[j])
+                if d == 92 and j + 1 < n:
+                    j += 2
+                    continue
+                if d == 34:
+                    j += 1
+                    break
+                if d == 10:
+                    break
+                j += 1
+            var k = j
+            while k < n and (Int(p[k]) == 32 or Int(p[k]) == 9):
+                k += 1
+            var is_key = k < n and Int(p[k]) == 58
+            _add(starts, lengths, styles, i, j - i, ST_TYPE if is_key else ST_STRING)
+            i = j
+            continue
+        if _is_digit(c) or (c == 45 and i + 1 < n and _is_digit(Int(p[i + 1]))):
+            var j = i + 1
+            while j < n and (_is_digit(Int(p[j])) or Int(p[j]) == 46 or Int(p[j]) == 101 or Int(p[j]) == 69 or Int(p[j]) == 43 or Int(p[j]) == 45):
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_NUMBER)
+            i = j
+            continue
+        if _is_alpha(c):
+            var j = i
+            while j < n and _is_alpha(Int(p[j])):
+                j += 1
+            var w = substr(text, i, j)
+            if w == "true" or w == "false" or w == "null":
+                _add(starts, lengths, styles, i, j - i, ST_KEYWORD)
+            i = j
+            continue
+        i += 1
+    return LexResult(starts^, lengths^, styles^, line_count)
+
+
+def _lex_markdown(text: String) -> LexResult:
+    var starts = List[Int32]()
+    var lengths = List[Int32]()
+    var styles = List[Int32]()
+    var n = text.byte_length()
+    var p = text.unsafe_ptr()
+    var i = 0
+    var line_count = 1
+    var in_fence = False
+    while i < n:
+        var ls = i
+        var le = i
+        while le < n and Int(p[le]) != 10:
+            le += 1
+        var line_len = le - ls
+        if line_len >= 3 and Int(p[ls]) == 96 and Int(p[ls + 1]) == 96 and Int(p[ls + 2]) == 96:
+            _add(starts, lengths, styles, ls, line_len, ST_DECORATOR)
+            in_fence = not in_fence
+        elif in_fence:
+            _add(starts, lengths, styles, ls, line_len, ST_STRING)
+        elif line_len > 0 and Int(p[ls]) == 35:  # Heading # ...
+            _add(starts, lengths, styles, ls, line_len, ST_FUNC)
+        elif line_len > 0 and Int(p[ls]) == 62:  # Blockquote > ...
+            _add(starts, lengths, styles, ls, line_len, ST_COMMENT)
+        else:
+            # Inline `code` spans and **bold**
+            var k = ls
+            while k < le:
+                var ck = Int(p[k])
+                if ck == 96:  # backtick
+                    var m = k + 1
+                    while m < le and Int(p[m]) != 96:
+                        m += 1
+                    if m < le:
+                        _add(starts, lengths, styles, k, m - k + 1, ST_STRING)
+                        k = m + 1
+                        continue
+                elif ck == 42 and k + 1 < le and Int(p[k + 1]) == 42:
+                    var m = k + 2
+                    while m + 1 < le and not (Int(p[m]) == 42 and Int(p[m + 1]) == 42):
+                        m += 1
+                    if m + 1 < le:
+                        _add(starts, lengths, styles, k, m - k + 2, ST_KEYWORD)
+                        k = m + 2
+                        continue
+                k += 1
+        if le < n and Int(p[le]) == 10:
+            line_count += 1
+            i = le + 1
+        else:
+            i = le
+    return LexResult(starts^, lengths^, styles^, line_count)
+
+
+def _lex_config_or_script(text: String) -> LexResult:
+    var starts = List[Int32]()
+    var lengths = List[Int32]()
+    var styles = List[Int32]()
+    var n = text.byte_length()
+    var p = text.unsafe_ptr()
+    var i = 0
+    var line_count = 1
+    var at_line_start = True
+    while i < n:
+        var c = Int(p[i])
+        if c == 10:
+            line_count += 1
+            at_line_start = True
+            i += 1
+            continue
+        if c == 32 or c == 9 or c == 13:
+            i += 1
+            continue
+        if c == 35:  # comment
+            var j = i
+            while j < n and Int(p[j]) != 10:
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_COMMENT)
+            i = j
+            at_line_start = False
+            continue
+        if c == 91 and at_line_start:  # [section]
+            var j = i + 1
+            while j < n and Int(p[j]) != 93 and Int(p[j]) != 10:
+                j += 1
+            if j < n and Int(p[j]) == 93:
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_DECORATOR)
+            i = j
+            at_line_start = False
+            continue
+        if c == 34 or c == 39:
+            var j = i + 1
+            while j < n:
+                var d = Int(p[j])
+                if d == 92 and j + 1 < n:
+                    j += 2
+                    continue
+                if d == c:
+                    j += 1
+                    break
+                if d == 10:
+                    break
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_STRING)
+            i = j
+            at_line_start = False
+            continue
+        if c == 36:  # $var in PowerShell / shell
+            var j = i + 1
+            while j < n and (_is_alnum(Int(p[j])) or Int(p[j]) == 58):
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_SELF)
+            i = j
+            at_line_start = False
+            continue
+        if at_line_start and _is_alpha(c):
+            var j = i
+            while j < n and (_is_alnum(Int(p[j])) or Int(p[j]) == 45 or Int(p[j]) == 46):
+                j += 1
+            var k = j
+            while k < n and (Int(p[k]) == 32 or Int(p[k]) == 9):
+                k += 1
+            if k < n and (Int(p[k]) == 61 or Int(p[k]) == 58):
+                _add(starts, lengths, styles, i, j - i, ST_TYPE)
+                i = j
+                at_line_start = False
+                continue
+        if _is_digit(c):
+            var j = i + 1
+            while j < n and (_is_digit(Int(p[j])) or Int(p[j]) == 46):
+                j += 1
+            _add(starts, lengths, styles, i, j - i, ST_NUMBER)
+            i = j
+            at_line_start = False
+            continue
+        at_line_start = False
+        i += 1
+    return LexResult(starts^, lengths^, styles^, line_count)
+
+
+def language_name(path: String) -> String:
+    """Canonical language for both the status bar and syntax highlighting."""
+    var ext = ext_lower(path)
+    if path.byte_length() == 0 or ext == ".mojo" or ext == ".🔥":
+        return "Mojo"
+    if ext == ".py" or ext == ".pyi":
+        return "Python"
+    if ext == ".js" or ext == ".jsx" or ext == ".mjs" or ext == ".cjs":
+        return "JavaScript"
+    if ext == ".ts" or ext == ".tsx" or ext == ".mts" or ext == ".cts":
+        return "TypeScript"
+    if ext == ".sql" or ext == ".psql":
+        return "SQL"
+    if ext == ".c":
+        return "C"
+    if ext == ".cu" or ext == ".cuh":
+        return "CUDA"
+    if ext == ".m" or ext == ".mm":
+        return "Objective-C"
+    if (
+        ext == ".cpp" or ext == ".cc" or ext == ".cxx" or ext == ".c++"
+        or ext == ".h" or ext == ".hpp" or ext == ".hh" or ext == ".hxx" or ext == ".h++"
+        or ext == ".ipp" or ext == ".inl" or ext == ".tpp"
+    ):
+        return "C++"
+    if ext == ".json":
+        return "JSON"
+    if ext == ".md" or ext == ".markdown":
+        return "Markdown"
+    if ext == ".ps1":
+        return "PowerShell"
+    if ext == ".sh":
+        return "Shell"
+    if ext == ".cfg" or ext == ".ini":
+        return "INI"
+    if ext == ".toml":
+        return "TOML"
+    if ext == ".yml" or ext == ".yaml":
+        return "YAML"
+    return "Plain Text"
+
+
+def lex_for_file(text: String, path: String) -> LexResult:
+    var language = language_name(path)
+    if language == "Mojo" or language == "Python":
+        return lex(text)
+    if language == "JSON":
+        return _lex_json(text)
+    if language == "Markdown":
+        return _lex_markdown(text)
+    if language == "PowerShell" or language == "Shell" or language == "INI" or language == "TOML" or language == "YAML":
+        return _lex_config_or_script(text)
+    if language != "Plain Text":
+        return _lex_code(text, language)
+    # Plain text: no syntax tokens, only line count
+    var line_count = 1
+    for i in range(text.byte_length()):
+        if Int(text.unsafe_ptr()[i]) == 10:
+            line_count += 1
+    return LexResult(List[Int32](), List[Int32](), List[Int32](), line_count)

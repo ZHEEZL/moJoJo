@@ -364,7 +364,7 @@ MC_API void mc_sci_scroll_info(int* out6) {
     int vw = rc.right - rc.left;
     // Subtract margin widths from text viewport width for horizontal scrollbar math.
     int mw = 0;
-    for (int m = 0; m <= 3; m++) mw += (int)SendMessageW(h, 2243, (WPARAM)m, 0); // SCI_GETMARGINWIDTHN
+    for (int m = 0; m <= 4; m++) mw += (int)SendMessageW(h, 2243, (WPARAM)m, 0); // SCI_GETMARGINWIDTHN
     int text_vw = std::max(1, vw - mw);
     out6[0] = first;
     out6[1] = std::max(1, on_scr);
@@ -876,12 +876,29 @@ static bool com_ready() {
     return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE || hr == S_FALSE;
 }
 
+static bool ui_russian = false;
+
+MC_API int mc_system_ui_russian(void) {
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_RUSSIAN;
+}
+
+MC_API void mc_set_ui_language(int russian, const char* title, int title_len) {
+    ui_russian = russian != 0;
+    if (g.welcome) SetWindowTextW(g.welcome, mc_w(title, title_len).c_str());
+}
+
 static void add_mojo_filters(IFileDialog* dlg) {
-    static const wchar_t* names[] = {L"Mojo Files (*.mojo)", L"All Files (*.*)"};
-    static const wchar_t* specs[] = {L"*.mojo;*.md;*.txt;*.toml;*.json;*.yaml;*.yml;*.c;*.h;*.cpp", L"*.*"};
-    COMDLG_FILTERSPEC f[2];
-    for (int i = 0; i < 2; i++) { f[i].pszName = names[i]; f[i].pszSpec = specs[i]; }
-    dlg->SetFileTypes(2, f);
+    const COMDLG_FILTERSPEC filters[] = {
+        {ui_russian ? L"Исходный код и текст" : L"Source and text files",
+         L"*.mojo;*.🔥;*.py;*.pyi;*.md;*.markdown;*.txt;*.toml;*.json;*.yaml;*.yml;*.cfg;*.ini;*.sh;*.ps1;"
+         L"*.c;*.cpp;*.cc;*.cxx;*.c++;*.h;*.hpp;*.hh;*.hxx;*.h++;*.ipp;*.inl;*.tpp;*.cu;*.cuh;*.m;*.mm;"
+         L"*.js;*.jsx;*.mjs;*.cjs;*.ts;*.tsx;*.mts;*.cts;*.sql;*.psql"},
+        {L"Mojo (*.mojo)", L"*.mojo;*.🔥"},
+        {L"JavaScript / TypeScript", L"*.js;*.jsx;*.mjs;*.cjs;*.ts;*.tsx;*.mts;*.cts"},
+        {L"SQL", L"*.sql;*.psql"},
+        {ui_russian ? L"Все файлы (*.*)" : L"All files (*.*)", L"*.*"}
+    };
+    dlg->SetFileTypes(ARRAYSIZE(filters), filters);
     dlg->SetFileTypeIndex(1);
 }
 
@@ -1015,6 +1032,27 @@ MC_API void mc_open_url(const char* url_utf8, int url_len) {
     if (!url_utf8) return;
     std::wstring w = mc_w(url_utf8, url_len);
     ShellExecuteW(mc_active_hwnd(), L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+MC_API void mc_reveal_in_explorer(const char* path_utf8, int path_len) {
+    if (!path_utf8 || path_len <= 0) return;
+    std::wstring w = mc_w(path_utf8, path_len);
+    if (w.empty()) return;
+    std::wstring args = L"/select,\"" + w + L"\"";
+    ShellExecuteW(mc_active_hwnd(), L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+MC_API int mc_launch_new_window(const char* path_utf8, int path_len) {
+    wchar_t exe[4096]{};
+    DWORD n = GetModuleFileNameW(nullptr, exe, 4096);
+    if (n == 0 || n >= 4096) return 0;
+    std::wstring args;
+    if (path_utf8 && path_len > 0) {
+        std::wstring wp = mc_w(path_utf8, path_len);
+        args = L"\"" + wp + L"\"";
+    }
+    HINSTANCE r = ShellExecuteW(nullptr, L"open", exe, args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNORMAL);
+    return ((intptr_t)r > 32) ? 1 : 0;
 }
 
 MC_API void mc_msgbox(const char* title, int title_len, const char* text, int text_len) {
@@ -1269,6 +1307,50 @@ MC_API int mc_fs_remove(const char* p, int len) {
     std::wstring w = fs_w(p, len);
     if (w.empty()) return 0;
     return DeleteFileW(w.c_str()) ? 1 : 0;
+}
+
+MC_API int mc_fs_rename(const char* old_p, int old_len, const char* new_p, int new_len) {
+    std::wstring a = fs_w(old_p, old_len);
+    std::wstring b = fs_w(new_p, new_len);
+    if (a.empty() || b.empty()) return 0;
+    return MoveFileExW(a.c_str(), b.c_str(), 0) ? 1 : 0;
+}
+
+static bool remove_dir_recursive_w(const std::wstring& dir, int depth) {
+    if (depth > 32 || dir.size() < 4) return false;
+    if (dir.size() == 3 && dir[1] == L':' && (dir[2] == L'\\' || dir[2] == L'/')) return false;
+    std::wstring base = dir;
+    while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
+    if (base.size() < 3) return false;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((base + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            std::wstring nm(fd.cFileName);
+            if (nm == L"." || nm == L"..") continue;
+            std::wstring full = base + L"\\" + nm;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (!remove_dir_recursive_w(full, depth + 1)) {
+                    FindClose(h);
+                    return false;
+                }
+            } else {
+                SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL);
+                if (!DeleteFileW(full.c_str())) {
+                    FindClose(h);
+                    return false;
+                }
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return RemoveDirectoryW(base.c_str()) != 0;
+}
+
+MC_API int mc_fs_remove_dir(const char* p, int len) {
+    std::wstring w = fs_w(p, len);
+    if (w.empty()) return 0;
+    return remove_dir_recursive_w(w, 0) ? 1 : 0;
 }
 
 MC_API int mc_fs_list(const char* p, int len, char* out, int cap) {

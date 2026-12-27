@@ -86,11 +86,12 @@ HWND mc_active_hwnd() {
 
 bool mc_is_global_shortcut(int vk, int mods) {
     if (vk == VK_F1 || vk == VK_F2 || vk == VK_F3 || vk == VK_F5 || vk == VK_F6 ||
-        vk == VK_F7 || vk == VK_F9 || vk == VK_F12) return true;
-    if ((mods & MC_MOD_ALT) && (vk == VK_RETURN || vk == VK_UP || vk == VK_DOWN)) return true;
-    if ((mods & MC_MOD_CTRL) && (mods & MC_MOD_ALT) && (vk == 'L' || vk == 'S')) return true;
+        vk == VK_F7 || vk == VK_F9 || vk == VK_F11 || vk == VK_F12) return true;
+    if ((mods & MC_MOD_ALT) && (vk == VK_RETURN || vk == VK_UP || vk == VK_DOWN || vk == 'J')) return true;
+    if ((mods & MC_MOD_CTRL) && (mods & MC_MOD_ALT) &&
+        (vk == 'L' || vk == 'S' || vk == 'N' || vk == 'O' || vk == VK_LEFT || vk == VK_RIGHT)) return true;
     if (mods & MC_MOD_CTRL) {
-        if ((mods & MC_MOD_SHIFT) && (vk == 'A' || vk == 'K' || vk == 'F' || vk == 'I' || vk == 'S' || vk == 'Z')) return true;
+        if ((mods & MC_MOD_SHIFT) && (vk == 'A' || vk == 'K' || vk == 'F' || vk == 'I' || vk == 'S' || vk == 'Z' || vk == 'E')) return true;
         switch (vk) {
             case 'S': case 'N': case 'O': case 'W': case 'P': case 'B':
             case 'G': case 'H': case 'F': case 'J': case 'T': case 'Q':
@@ -118,6 +119,32 @@ static HCURSOR cursor_for(int t) {
         case 6: return LoadCursorW(nullptr, IDC_CROSS);
         default: return LoadCursorW(nullptr, IDC_ARROW);
     }
+}
+
+static void apply_cursor_if_owned(int type) {
+    HWND cap = GetCapture();
+    if (cap == g.popup || cap == g.hwnd || cap == g.welcome) {
+        SetCursor(cursor_for(type));
+        return;
+    }
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;
+    HWND under = WindowFromPoint(pt);
+    if (under == g.popup) {
+        SetCursor(cursor_for(type));
+    } else if (under == g.hwnd || under == g.welcome) {
+        LRESULT ht = SendMessageW(under, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
+        if (ht == HTCLIENT) SetCursor(cursor_for(type));
+    }
+}
+
+static void refresh_cursor_under_mouse() {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;
+    HWND under = WindowFromPoint(pt);
+    if (!under) return;
+    LRESULT ht = SendMessageW(under, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
+    SendMessageW(under, WM_SETCURSOR, (WPARAM)under, MAKELPARAM((WORD)ht, WM_MOUSEMOVE));
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +270,258 @@ static IDWriteTextFormat* get_format(int fam, float size, int weight) {
 }
 
 static std::unordered_map<uint64_t, float> g_widthCache;
+
+// ---------------------------------------------------------------------------
+// Cached SVG path -> ID2D1PathGeometry (in 0..16 viewBox coordinates)
+// ---------------------------------------------------------------------------
+static std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID2D1PathGeometry>> g_svgCache;
+
+static void svg_skip_sep(const char* s, int len, int& p) {
+    while (p < len && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n' || s[p] == ',')) p++;
+}
+
+static bool svg_has_num(const char* s, int len, int p) {
+    svg_skip_sep(s, len, p);
+    if (p >= len) return false;
+    char ch = s[p];
+    return (ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.';
+}
+
+static bool svg_read_float(const char* s, int len, int& p, float& out) {
+    svg_skip_sep(s, len, p);
+    if (p >= len) return false;
+    int start = p;
+    if (s[p] == '+' || s[p] == '-') p++;
+    bool hasDig = false;
+    while (p < len && s[p] >= '0' && s[p] <= '9') { hasDig = true; p++; }
+    if (p < len && s[p] == '.') {
+        p++;
+        while (p < len && s[p] >= '0' && s[p] <= '9') { hasDig = true; p++; }
+    }
+    if (!hasDig) { p = start; return false; }
+    if (p < len && (s[p] == 'e' || s[p] == 'E')) {
+        int ep = p + 1;
+        if (ep < len && (s[ep] == '+' || s[ep] == '-')) ep++;
+        int ed = ep;
+        while (ep < len && s[ep] >= '0' && s[ep] <= '9') ep++;
+        if (ep > ed) p = ep;
+    }
+    char buf[64];
+    int n = p - start;
+    if (n >= 63) n = 63;
+    memcpy(buf, s + start, (size_t)n);
+    buf[n] = 0;
+    out = (float)strtod(buf, nullptr);
+    return true;
+}
+
+static bool svg_read_flag(const char* s, int len, int& p, int& out) {
+    svg_skip_sep(s, len, p);
+    if (p >= len || (s[p] != '0' && s[p] != '1')) return false;
+    out = s[p++] - '0';
+    return true;
+}
+
+static ID2D1PathGeometry* get_svg_geometry(const char* d, int len, bool evenodd) {
+    if (!d || len <= 0 || !g.d2d) return nullptr;
+    std::string key;
+    key.reserve((size_t)len + 2);
+    key.push_back(evenodd ? 'E' : 'W');
+    key.push_back(':');
+    key.append(d, (size_t)len);
+    auto it = g_svgCache.find(key);
+    if (it != g_svgCache.end()) return it->second.Get();
+
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+    if (FAILED(g.d2d->CreatePathGeometry(&geo)) || !geo) return nullptr;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geo->Open(&sink)) || !sink) return nullptr;
+    sink->SetFillMode(evenodd ? D2D1_FILL_MODE_ALTERNATE : D2D1_FILL_MODE_WINDING);
+
+    int p = 0;
+    char cmd = 0;
+    char prevCmd = 0;
+    float cx = 0.0f, cy = 0.0f;
+    float sx = 0.0f, sy = 0.0f;
+    float lastCx = 0.0f, lastCy = 0.0f;
+    bool figOpen = false;
+
+    auto ensure_open = [&]() {
+        if (!figOpen) {
+            sink->BeginFigure(D2D1::Point2F(cx, cy), D2D1_FIGURE_BEGIN_FILLED);
+            sx = cx;
+            sy = cy;
+            figOpen = true;
+        }
+    };
+
+    while (p < len) {
+        svg_skip_sep(d, len, p);
+        if (p >= len) break;
+        char ch = d[p];
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            cmd = ch;
+            p++;
+        } else if (cmd == 0) {
+            break;
+        }
+
+        if (cmd == 'Z' || cmd == 'z') {
+            if (figOpen) {
+                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                figOpen = false;
+            }
+            cx = sx;
+            cy = sy;
+            lastCx = cx;
+            lastCy = cy;
+            prevCmd = cmd;
+            cmd = 0;
+            continue;
+        }
+
+        if (cmd == 'M' || cmd == 'm') {
+            float x = 0, y = 0;
+            if (!svg_read_float(d, len, p, x) || !svg_read_float(d, len, p, y)) break;
+            if (cmd == 'm') { x += cx; y += cy; }
+            if (figOpen) {
+                sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                figOpen = false;
+            }
+            cx = x; cy = y;
+            sx = x; sy = y;
+            lastCx = cx; lastCy = cy;
+            sink->BeginFigure(D2D1::Point2F(cx, cy), D2D1_FIGURE_BEGIN_FILLED);
+            figOpen = true;
+            prevCmd = cmd;
+            // Subsequent coordinate pairs after M/m are implicit L/l.
+            cmd = (cmd == 'M') ? 'L' : 'l';
+            continue;
+        }
+
+        if (cmd == 'L' || cmd == 'l') {
+            float x = 0, y = 0;
+            if (!svg_read_float(d, len, p, x) || !svg_read_float(d, len, p, y)) break;
+            if (cmd == 'l') { x += cx; y += cy; }
+            ensure_open();
+            sink->AddLine(D2D1::Point2F(x, y));
+            cx = x; cy = y;
+            lastCx = cx; lastCy = cy;
+            prevCmd = cmd;
+        } else if (cmd == 'H' || cmd == 'h') {
+            float x = 0;
+            if (!svg_read_float(d, len, p, x)) break;
+            if (cmd == 'h') x += cx;
+            ensure_open();
+            sink->AddLine(D2D1::Point2F(x, cy));
+            cx = x;
+            lastCx = cx; lastCy = cy;
+            prevCmd = cmd;
+        } else if (cmd == 'V' || cmd == 'v') {
+            float y = 0;
+            if (!svg_read_float(d, len, p, y)) break;
+            if (cmd == 'v') y += cy;
+            ensure_open();
+            sink->AddLine(D2D1::Point2F(cx, y));
+            cy = y;
+            lastCx = cx; lastCy = cy;
+            prevCmd = cmd;
+        } else if (cmd == 'C' || cmd == 'c') {
+            float x1 = 0, y1 = 0, x2 = 0, y2 = 0, x = 0, y = 0;
+            if (!svg_read_float(d, len, p, x1) || !svg_read_float(d, len, p, y1) ||
+                !svg_read_float(d, len, p, x2) || !svg_read_float(d, len, p, y2) ||
+                !svg_read_float(d, len, p, x) || !svg_read_float(d, len, p, y)) break;
+            if (cmd == 'c') {
+                x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy;
+            }
+            ensure_open();
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), D2D1::Point2F(x, y)));
+            lastCx = x2; lastCy = y2;
+            cx = x; cy = y;
+            prevCmd = cmd;
+        } else if (cmd == 'S' || cmd == 's') {
+            float x2 = 0, y2 = 0, x = 0, y = 0;
+            if (!svg_read_float(d, len, p, x2) || !svg_read_float(d, len, p, y2) ||
+                !svg_read_float(d, len, p, x) || !svg_read_float(d, len, p, y)) break;
+            float x1 = cx, y1 = cy;
+            if (prevCmd == 'C' || prevCmd == 'c' || prevCmd == 'S' || prevCmd == 's') {
+                x1 = 2.0f * cx - lastCx;
+                y1 = 2.0f * cy - lastCy;
+            }
+            if (cmd == 's') { x2 += cx; y2 += cy; x += cx; y += cy; }
+            ensure_open();
+            sink->AddBezier(D2D1::BezierSegment(
+                D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), D2D1::Point2F(x, y)));
+            lastCx = x2; lastCy = y2;
+            cx = x; cy = y;
+            prevCmd = cmd;
+        } else if (cmd == 'Q' || cmd == 'q') {
+            float x1 = 0, y1 = 0, x = 0, y = 0;
+            if (!svg_read_float(d, len, p, x1) || !svg_read_float(d, len, p, y1) ||
+                !svg_read_float(d, len, p, x) || !svg_read_float(d, len, p, y)) break;
+            if (cmd == 'q') { x1 += cx; y1 += cy; x += cx; y += cy; }
+            ensure_open();
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+                D2D1::Point2F(x1, y1), D2D1::Point2F(x, y)));
+            lastCx = x1; lastCy = y1;
+            cx = x; cy = y;
+            prevCmd = cmd;
+        } else if (cmd == 'T' || cmd == 't') {
+            float x = 0, y = 0;
+            if (!svg_read_float(d, len, p, x) || !svg_read_float(d, len, p, y)) break;
+            float x1 = cx, y1 = cy;
+            if (prevCmd == 'Q' || prevCmd == 'q' || prevCmd == 'T' || prevCmd == 't') {
+                x1 = 2.0f * cx - lastCx;
+                y1 = 2.0f * cy - lastCy;
+            }
+            if (cmd == 't') { x += cx; y += cy; }
+            ensure_open();
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+                D2D1::Point2F(x1, y1), D2D1::Point2F(x, y)));
+            lastCx = x1; lastCy = y1;
+            cx = x; cy = y;
+            prevCmd = cmd;
+        } else if (cmd == 'A' || cmd == 'a') {
+            float rx = 0, ry = 0, xrot = 0, x = 0, y = 0;
+            int large = 0, sweep = 0;
+            if (!svg_read_float(d, len, p, rx) || !svg_read_float(d, len, p, ry) ||
+                !svg_read_float(d, len, p, xrot) || !svg_read_flag(d, len, p, large) ||
+                !svg_read_flag(d, len, p, sweep) || !svg_read_float(d, len, p, x) ||
+                !svg_read_float(d, len, p, y)) break;
+            if (cmd == 'a') { x += cx; y += cy; }
+            ensure_open();
+            rx = fabsf(rx);
+            ry = fabsf(ry);
+            if (rx < 1e-5f || ry < 1e-5f) {
+                sink->AddLine(D2D1::Point2F(x, y));
+            } else {
+                sink->AddArc(D2D1::ArcSegment(
+                    D2D1::Point2F(x, y),
+                    D2D1::SizeF(rx, ry),
+                    xrot,
+                    sweep ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                    large ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+            }
+            cx = x; cy = y;
+            lastCx = cx; lastCy = cy;
+            prevCmd = cmd;
+        } else {
+            break;
+        }
+
+        if (!svg_has_num(d, len, p)) {
+            // Next token is another command or end-of-string.
+        }
+    }
+
+    if (figOpen) sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) return nullptr;
+    if (g_svgCache.size() > 1024) g_svgCache.clear();
+    ID2D1PathGeometry* ret = geo.Get();
+    g_svgCache[std::move(key)] = std::move(geo);
+    return ret;
+}
 
 static float measure_width_w(const std::wstring& w, int fam, float size, int weight) {
     uint64_t h = 1469598103934665603ull;
@@ -437,6 +716,24 @@ static void replay(int s, HWND hwnd) {
                 rt->DrawTextLayout(D2D1::Point2F(c.x, c.y), layout.Get(), g.brush[s].Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 break;
             }
+            case CMD_SVG_PATH: {
+                int off = c.i0, len = c.i1;
+                if (len <= 0 || off < 0 || off + len > L.txtCount) break;
+                bool evenodd = (c.i3 & 1) != 0;
+                ID2D1PathGeometry* geo = get_svg_geometry(L.txt.data() + off, len, evenodd);
+                if (!geo) break;
+                float vb = (c.h > 0.0f) ? c.h : 16.0f;
+                float sc = c.w / vb;
+                rt->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(c.x, c.y));
+                set_brush_color(s, c.color);
+                if (c.i2) rt->FillGeometry(geo, g.brush[s].Get());
+                if (c.p0 > 0.0f) {
+                    ID2D1StrokeStyle* st = (c.i3 & 2) ? g.flatStroke.Get() : g.roundStroke.Get();
+                    rt->DrawGeometry(geo, g.brush[s].Get(), c.p0, st);
+                }
+                rt->SetTransform(D2D1::Matrix3x2F::Identity());
+                break;
+            }
             case CMD_PUSHCLIP: {
                 rt->PushAxisAlignedClip(D2D1::RectF(c.x, c.y, c.x + c.w, c.y + c.h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 clipDepth++;
@@ -505,9 +802,25 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_ERASEBKGND: return 1;
         case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
         case WM_SETCURSOR: SetCursor(cursor_for(g.cursorType)); return TRUE;
+        case WM_CAPTURECHANGED: {
+            if ((HWND)l != h) g.popupCaptured = false;
+            return 0;
+        }
         case WM_MOUSEMOVE: {
+            if (g.popupCaptured) SetCursor(cursor_for(g.cursorType));
+            else {
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize = sizeof(tme);
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = h;
+                TrackMouseEvent(&tme);
+            }
             mc_push_event(EV_MOUSE_MOVE, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)),
                           mc_mods_mouse(w), (int)(w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)), 0, 0, 1);
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            mc_push_event(EV_MOUSE_LEAVE, 0, 0, 0, 0, 0, 0, 1);
             return 0;
         }
         case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: {
@@ -673,6 +986,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             break;
         }
         case WM_MOUSEMOVE: {
+            if (GetCapture() == h) SetCursor(cursor_for(g.cursorType));
             TRACKMOUSEEVENT tme{};
             tme.cbSize = sizeof(tme);
             tme.dwFlags = TME_LEAVE;
@@ -695,8 +1009,10 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: {
             int btn = m == WM_LBUTTONUP ? 0 : (m == WM_RBUTTONUP ? 1 : 2);
-            if (GetCapture() == h) ReleaseCapture();
+            bool hadCap = (GetCapture() == h);
+            if (hadCap) ReleaseCapture();
             mc_push_event(EV_MOUSE_UP, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)), btn, 1, mc_mods_mouse(w), 0, 0);
+            if (hadCap) refresh_cursor_under_mouse();
             return 0;
         }
         case WM_MOUSEWHEEL: {
@@ -829,7 +1145,13 @@ static LRESULT CALLBACK welcome_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (r) SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
         }
-        case WM_SETCURSOR: SetCursor(cursor_for(g.cursorType)); return TRUE;
+        case WM_SETCURSOR: {
+            if (LOWORD(l) == HTCLIENT) {
+                SetCursor(cursor_for(g.cursorType));
+                return TRUE;
+            }
+            break;
+        }
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT tme{};
             tme.cbSize = sizeof(tme);
@@ -910,14 +1232,105 @@ void mc_apply_dark_title() {
 // ---------------------------------------------------------------------------
 // Message pump
 // ---------------------------------------------------------------------------
+static ULONGLONG g_lastShiftTap = 0;
+static bool g_shiftAlone = false;
+
+static bool sci_try_smart_backspace(HWND sci) {
+    int s0 = (int)SendMessageW(sci, 2143, 0, 0); // SCI_GETSELECTIONSTART
+    int s1 = (int)SendMessageW(sci, 2145, 0, 0); // SCI_GETSELECTIONEND
+    if (s0 != s1 || s0 <= 0) return false;
+    int len = (int)SendMessageW(sci, 2006, 0, 0); // SCI_GETLENGTH
+    if (s0 >= len) return false;
+    int prev = (int)SendMessageW(sci, 2007, (WPARAM)(s0 - 1), 0); // SCI_GETCHARAT
+    int next = (int)SendMessageW(sci, 2007, (WPARAM)s0, 0);
+    bool pair = (prev == '(' && next == ')') || (prev == '[' && next == ']') ||
+                (prev == '{' && next == '}') || (prev == '"' && next == '"') ||
+                (prev == '\'' && next == '\'');
+    if (!pair) return false;
+    SendMessageW(sci, 2078, 0, 0); // SCI_BEGINUNDOACTION
+    SendMessageW(sci, 2645, (WPARAM)(s0 - 1), 2); // SCI_DELETERANGE
+    SendMessageW(sci, 2079, 0, 0); // SCI_ENDUNDOACTION
+    return true;
+}
+
+static bool sci_try_wrap_selection(HWND sci, wchar_t ch) {
+    char open_c = 0, close_c = 0;
+    if (ch == L'(') { open_c = '('; close_c = ')'; }
+    else if (ch == L'[') { open_c = '['; close_c = ']'; }
+    else if (ch == L'{') { open_c = '{'; close_c = '}'; }
+    else if (ch == L'"') { open_c = '"'; close_c = '"'; }
+    else if (ch == L'\'') { open_c = '\''; close_c = '\''; }
+    else return false;
+    int s0 = (int)SendMessageW(sci, 2143, 0, 0); // SCI_GETSELECTIONSTART
+    int s1 = (int)SendMessageW(sci, 2145, 0, 0); // SCI_GETSELECTIONEND
+    if (s1 <= s0 || (s1 - s0) > 65536) return false;
+    std::string sel((size_t)(s1 - s0) + 1, '\0');
+    SendMessageW(sci, 2161, 0, (LPARAM)sel.data()); // SCI_GETSELTEXT
+    sel.resize((size_t)(s1 - s0));
+    std::string wrapped;
+    wrapped.reserve(sel.size() + 2);
+    wrapped.push_back(open_c);
+    wrapped.append(sel);
+    wrapped.push_back(close_c);
+    SendMessageW(sci, 2078, 0, 0); // SCI_BEGINUNDOACTION
+    SendMessageW(sci, 2170, 0, (LPARAM)wrapped.c_str()); // SCI_REPLACESEL
+    SendMessageW(sci, 2160, (WPARAM)(s0 + 1), (LPARAM)(s1 + 1)); // SCI_SETSEL
+    SendMessageW(sci, 2079, 0, 0); // SCI_ENDUNDOACTION
+    return true;
+}
+
 static void pump_messages() {
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) { mc_push_event(EV_QUIT); continue; }
+        if (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN || msg.message == WM_MBUTTONDOWN) {
+            g_shiftAlone = false;
+            g_lastShiftTap = 0;
+        }
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
-            mc_track_mods((int)msg.wParam, true);
+            int vk = (int)msg.wParam;
+            mc_track_mods(vk, true);
+            if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+                if ((msg.lParam & 0x40000000) == 0 &&
+                    !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+                    g_shiftAlone = true;
+                } else {
+                    g_shiftAlone = false;
+                }
+            } else {
+                g_shiftAlone = false;
+                g_lastShiftTap = 0;
+            }
         } else if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
-            mc_track_mods((int)msg.wParam, false);
+            int vk = (int)msg.wParam;
+            mc_track_mods(vk, false);
+            if ((vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) && g_shiftAlone) {
+                g_shiftAlone = false;
+                ULONGLONG now = GetTickCount64();
+                if (g_lastShiftTap != 0 && (now - g_lastShiftTap) <= 360 && !g.welcomeVisible) {
+                    g_lastShiftTap = 0;
+                    mc_push_event(EV_KEY_DOWN, 0, 0, 0xFFFF, 0, 0, 0, 0);
+                } else {
+                    g_lastShiftTap = now;
+                }
+            }
+        }
+        // Ctrl+Click in Scintilla -> PyCharm Go to Declaration
+        if (msg.message == WM_LBUTTONDOWN &&
+            ((g.sci && msg.hwnd == g.sci) || (g.sci2 && msg.hwnd == g.sci2))) {
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (ctrl && !alt && !shift) {
+                int lx = GET_X_LPARAM(msg.lParam);
+                int ly = GET_Y_LPARAM(msg.lParam);
+                int pos = (int)SendMessageW(msg.hwnd, 2023, (WPARAM)lx, (LPARAM)ly); // SCI_POSITIONFROMPOINTCLOSE
+                if (pos >= 0) {
+                    SendMessageW(msg.hwnd, 2025, (WPARAM)pos, 0); // SCI_GOTOPOS
+                    mc_push_event(EV_SCI, mc_logical(lx), mc_logical(ly), 9001, pos, 0, 0, 0);
+                    continue;
+                }
+            }
         }
         if ((msg.message == WM_RBUTTONUP || msg.message == WM_CONTEXTMENU) &&
             ((g.sci && msg.hwnd == g.sci) || (g.sci2 && msg.hwnd == g.sci2))) {
@@ -928,6 +1341,14 @@ static void pump_messages() {
                 mc_push_event(EV_MOUSE_DOWN, mc_logical(pt.x), mc_logical(pt.y), 1, 1, mc_mods_mouse(msg.wParam), 1, 0);
             }
             continue;
+        }
+        // PyCharm Wrap Selection with quotes/brackets when typing into Scintilla
+        if (msg.message == WM_CHAR &&
+            ((g.sci && msg.hwnd == g.sci) || (g.sci2 && msg.hwnd == g.sci2)) &&
+            !g.popupVisible) {
+            if (sci_try_wrap_selection(msg.hwnd, (wchar_t)msg.wParam)) {
+                continue;
+            }
         }
         if ((msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
             msg.hwnd != g.hwnd && msg.hwnd != g.welcome) {
@@ -941,6 +1362,12 @@ static void pump_messages() {
             if (g.popupVisible && g.popupMode == 0 && vk == VK_ESCAPE) {
                 mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 1, 0, 0);
                 continue;
+            }
+            if (vk == VK_BACK && mods == 0 && !g.popupVisible &&
+                ((g.sci && msg.hwnd == g.sci) || (g.sci2 && msg.hwnd == g.sci2))) {
+                if (sci_try_smart_backspace(msg.hwnd)) {
+                    continue;
+                }
             }
             if (mc_is_global_shortcut(vk, mods)) {
                 mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 1, 0, 0);
@@ -1023,7 +1450,9 @@ MC_API int mc_init(void) {
 }
 
 MC_API int mc_welcome_create(const char* title, int title_len, int wlogical, int hlogical) {
-    if (!g.hinst || g.welcome) return 0;
+    if (!g.hinst) return 0;
+    // The welcome screen is hidden when a file opens. Reuse it on return.
+    if (g.welcome) return 1;
     HMODULE u32 = GetModuleHandleW(L"user32.dll");
     typedef UINT(WINAPI * GetDpiForSystemFn)();
     auto getDpiForSystem = (GetDpiForSystemFn)GetProcAddress(u32, "GetDpiForSystem");
@@ -1210,7 +1639,7 @@ MC_API void mc_window_set_rect(int x, int y, int w, int h) {
 
 MC_API void mc_set_cursor(int type) {
     g.cursorType = type;
-    SetCursor(cursor_for(type));
+    apply_cursor_if_owned(type);
 }
 
 MC_API void mc_focus_main(void) {
@@ -1294,16 +1723,19 @@ MC_API void mc_popup_show_ex(int x, int y, int w, int h, int capture) {
     SetWindowPos(g.popup, HWND_TOP, pt.x, pt.y, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     g.popupVisible = true;
     g.popupMode = capture;
+    g.cursorType = 0;
     if (capture == 1) {
         if (!g.popupCaptured) {
             SetCapture(g.popup);
             g.popupCaptured = true;
         }
+        SetCursor(cursor_for(0));
     } else {
         if (g.popupCaptured) {
             if (GetCapture() == g.popup) ReleaseCapture();
             g.popupCaptured = false;
         }
+        apply_cursor_if_owned(0);
     }
     InvalidateRect(g.popup, nullptr, FALSE);
 }
@@ -1313,6 +1745,7 @@ MC_API void mc_popup_show(int x, int y, int w, int h) {
 }
 
 MC_API void mc_popup_hide(void) {
+    bool wasVisible = g.popupVisible;
     if (g.popup) {
         if (g.popupCaptured) {
             if (GetCapture() == g.popup) ReleaseCapture();
@@ -1322,6 +1755,8 @@ MC_API void mc_popup_hide(void) {
     }
     g.popupVisible = false;
     g.popupMode = 0;
+    g.cursorType = 0;
+    if (wasVisible) refresh_cursor_under_mouse();
 }
 
 MC_API int mc_popup_is_visible(void) {
@@ -1445,6 +1880,25 @@ MC_API void mc_draw_poly(int s, const float* pts, int n, unsigned int color, flo
     c.i3 = fill;
     memcpy(L.pts.data() + L.ptCount, pts, sizeof(float) * 2 * n);
     L.ptCount += 2 * n;
+    L.cmds[L.count++] = c;
+}
+
+MC_API void mc_draw_svg_path(int s, const char* d, int dlen, float x, float y, float size,
+                             unsigned int color, float stroke, int fill, int evenodd) {
+    if (s < 0 || s > 2 || !d || dlen <= 0 || size <= 0.0f) return;
+    McCmdList& L = g.lists[s];
+    if (L.count >= MC_CMD_MAX || L.txtCount + dlen > MC_TXT_MAX) return;
+    int off = L.txtCount;
+    memcpy(L.txt.data() + off, d, (size_t)dlen);
+    L.txtCount += dlen;
+    McCmd c{};
+    c.type = CMD_SVG_PATH;
+    c.x = x; c.y = y; c.w = size; c.h = 16.0f;
+    c.p0 = stroke;
+    c.color = color;
+    c.i0 = off; c.i1 = dlen;
+    c.i2 = fill ? 1 : 0;
+    c.i3 = evenodd ? 1 : 0;
     L.cmds[L.count++] = c;
 }
 

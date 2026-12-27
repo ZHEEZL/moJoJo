@@ -32,6 +32,8 @@ comptime SCI_PASTE = 2179
 comptime SCI_CLEAR = 2180
 comptime SCI_SETUSETABS = 2124
 comptime SCI_GETLINECOUNT = 2154
+comptime SCI_COUNTCHARACTERS = 2633
+comptime SCI_FINDCOLUMN = 2456
 comptime SCI_SETMARGINLEFT = 2155
 comptime SCI_SETMARGINRIGHT = 2157
 comptime SCI_SETMARGINTYPEN = 2240
@@ -62,17 +64,35 @@ comptime SCI_GETFOLDLEVEL = 2223
 comptime SCI_SETMARGINMASKN = 2244
 comptime SCI_SETMARGINSENSITIVEN = 2246
 comptime SCI_SETMARGINBACKN = 2250
+comptime SCI_SETMARGINS = 2252
 comptime SCI_SETFOLDMARGINCOLOUR = 2290
 comptime SCI_SETFOLDMARGINHICOLOUR = 2291
 comptime SCI_MARKERDEFINE = 2040
 comptime SCI_MARKERSETFORE = 2041
 comptime SCI_MARKERSETBACK = 2042
 comptime SCI_MARKERADD = 2043
+comptime SCI_MARKERDELETE = 2044
 comptime SCI_MARKERDELETEALL = 2045
+comptime SCI_MARKERGET = 2046
 comptime SCI_EOLANNOTATIONSETVISIBLE = 2745
 comptime EOLANNOTATION_STANDARD = 1
 comptime SC_MARK_SHORTARROW = 4
+comptime SC_MARK_BOOKMARK = 31
+comptime SC_MARK_BAR = 33
 comptime MARK_RUN = 1
+comptime MARK_BOOKMARK = 2
+comptime MARK_GIT_ADD = 3
+comptime MARK_GIT_MOD = 4
+comptime MARK_GIT_DEL = 5
+comptime SCI_GETSELECTIONS = 2570
+comptime SCI_ADDSELECTION = 2573
+comptime SCI_SETMAINSELECTION = 2574
+comptime SCI_GETMAINSELECTION = 2575
+comptime SCI_GETSELECTIONNCARET = 2577
+comptime SCI_GETSELECTIONNANCHOR = 2579
+comptime SCI_GETSELECTIONNSTART = 2585
+comptime SCI_GETSELECTIONNEND = 2587
+comptime SCI_DROPSELECTIONN = 2671
 comptime SCI_BRACEHIGHLIGHT = 2351
 comptime SCI_BRACEBADLIGHT = 2352
 comptime SCI_BRACEMATCH = 2353
@@ -182,19 +202,25 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_SETMARGINLEFT, 0, Int(Float32(10) * scale))
     host.sci_send(SCI_SETMARGINRIGHT, 0, Int(Float32(10) * scale))
 
+    # Enable 5 margins: 0=line nums, 1=run/bookmark, 2=folds, 3=git diff bar, 4=1px divider
+    host.sci_send(SCI_SETMARGINS, 5, 0)
+
     # Margin 0: line numbers (matches editor bg seamlessly like PyCharm New UI)
     host.sci_send(SCI_SETMARGINTYPEN, 0, 1)  # SC_MARGIN_NUMBER
     host.sci_send(SCI_SETMARGINWIDTHN, 0, Int(Float32(42) * scale))
 
-    # Margin 1: PyCharm-style clickable green Run gutter arrow for `main()`
+    # Margin 1: PyCharm-style clickable green Run gutter arrow & gold Bookmark marker
     host.sci_send(SCI_SETMARGINTYPEN, 1, SC_MARGIN_SYMBOL)
-    host.sci_send(SCI_SETMARGINMASKN, 1, 1 << MARK_RUN)
-    host.sci_send(SCI_SETMARGINWIDTHN, 1, Int(Float32(14) * scale))
+    host.sci_send(SCI_SETMARGINMASKN, 1, (1 << MARK_RUN) | (1 << MARK_BOOKMARK))
+    host.sci_send(SCI_SETMARGINWIDTHN, 1, Int(Float32(16) * scale))
     host.sci_send(SCI_SETMARGINSENSITIVEN, 1, 1)
     host.sci_send(SCI_SETMARGINBACKN, 1, _ref(th.gutter_bg))
     host.sci_send(SCI_MARKERDEFINE, MARK_RUN, SC_MARK_SHORTARROW)
     host.sci_send(SCI_MARKERSETFORE, MARK_RUN, _ref(th.run_green))
     host.sci_send(SCI_MARKERSETBACK, MARK_RUN, _ref(th.run_green))
+    host.sci_send(SCI_MARKERDEFINE, MARK_BOOKMARK, SC_MARK_BOOKMARK)
+    host.sci_send(SCI_MARKERSETFORE, MARK_BOOKMARK, _ref(th.warning))
+    host.sci_send(SCI_MARKERSETBACK, MARK_BOOKMARK, _ref(th.warning))
 
     # PyCharm Code Vision EOL annotation style
     var annot_sz = size_px - Float32(1.5)
@@ -212,12 +238,28 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_SETFOLDMARGINCOLOUR, 1, _ref(th.gutter_bg))
     host.sci_send(SCI_SETFOLDMARGINHICOLOUR, 1, _ref(th.gutter_bg))
 
-    # Margin 3: PyCharm-style crisp 1px vertical hairline separating gutter from code
-    host.sci_send(SCI_SETMARGINTYPEN, 3, SC_MARGIN_COLOUR)
-    host.sci_send(SCI_SETMARGINMASKN, 3, 0)
-    host.sci_send(SCI_SETMARGINWIDTHN, 3, 1)
+    # Margin 3: PyCharm VCS Git Diff Gutter Stripes (green=add, blue=mod, red=del)
+    host.sci_send(SCI_SETMARGINTYPEN, 3, SC_MARGIN_SYMBOL)
+    host.sci_send(SCI_SETMARGINMASKN, 3, (1 << MARK_GIT_ADD) | (1 << MARK_GIT_MOD) | (1 << MARK_GIT_DEL))
+    host.sci_send(SCI_SETMARGINWIDTHN, 3, Int(Float32(4) * scale))
     host.sci_send(SCI_SETMARGINSENSITIVEN, 3, 0)
-    host.sci_send(SCI_SETMARGINBACKN, 3, _ref(th.border_soft))
+    host.sci_send(SCI_SETMARGINBACKN, 3, _ref(th.gutter_bg))
+    host.sci_send(SCI_MARKERDEFINE, MARK_GIT_ADD, SC_MARK_BAR)
+    host.sci_send(SCI_MARKERSETFORE, MARK_GIT_ADD, _ref(th.success))
+    host.sci_send(SCI_MARKERSETBACK, MARK_GIT_ADD, _ref(th.success))
+    host.sci_send(SCI_MARKERDEFINE, MARK_GIT_MOD, SC_MARK_BAR)
+    host.sci_send(SCI_MARKERSETFORE, MARK_GIT_MOD, _ref(th.accent))
+    host.sci_send(SCI_MARKERSETBACK, MARK_GIT_MOD, _ref(th.accent))
+    host.sci_send(SCI_MARKERDEFINE, MARK_GIT_DEL, SC_MARK_BAR)
+    host.sci_send(SCI_MARKERSETFORE, MARK_GIT_DEL, _ref(th.error))
+    host.sci_send(SCI_MARKERSETBACK, MARK_GIT_DEL, _ref(th.error))
+
+    # Margin 4: PyCharm-style crisp 1px vertical hairline separating gutter from code
+    host.sci_send(SCI_SETMARGINTYPEN, 4, SC_MARGIN_COLOUR)
+    host.sci_send(SCI_SETMARGINMASKN, 4, 0)
+    host.sci_send(SCI_SETMARGINWIDTHN, 4, 1)
+    host.sci_send(SCI_SETMARGINSENSITIVEN, 4, 0)
+    host.sci_send(SCI_SETMARGINBACKN, 4, _ref(th.border_soft))
 
     host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDER, SC_MARK_CHARACTER + 62)       # '>'
     host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPEN, SC_MARK_CHARACTER + 118)  # 'v'
@@ -261,7 +303,7 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_SETMULTIPLESELECTION, 1, 0)
     host.sci_send(SCI_SETADDITIONALSELECTIONTYPING, 1, 0)
     host.sci_send(SCI_SETMULTIPASTE, 1, 0)
-    host.sci_send(SCI_SETMOUSEDWELLTIME, 380, 0)
+    host.sci_send(SCI_SETMOUSEDWELLTIME, 700, 0)
 
 
 def configure_minimap(th: Theme, font: String) -> None:
@@ -285,6 +327,7 @@ def configure_minimap(th: Theme, font: String) -> None:
     host.sci_send(SCI_SETMARGINWIDTHN, 1, 0)
     host.sci_send(SCI_SETMARGINWIDTHN, 2, 0)
     host.sci_send(SCI_SETMARGINWIDTHN, 3, 0)
+    host.sci_send(SCI_SETMARGINWIDTHN, 4, 0)
     host.sci_send(SCI_EOLANNOTATIONSETVISIBLE, 0, 0)
     host.sci_send(SCI_SETWRAPMODE, 0, 0)
     host.sci_send(SCI_SETCARETLINEVISIBLE, 0, 0)
@@ -422,6 +465,14 @@ def line_from_position(pos: Int) -> Int:
     return Int(host.sci_send(SCI_LINEFROMPOSITION, pos, 0))
 
 
+def count_characters(start: Int, end: Int) -> Int:
+    return host.sci_send(SCI_COUNTCHARACTERS, start, end)
+
+
+def find_column(line0: Int, col0: Int) -> Int:
+    return host.sci_send(SCI_FINDCOLUMN, line0, col0)
+
+
 def line_end_position(line0: Int) -> Int:
     return Int(host.sci_send(SCI_GETLINEENDPOSITION, line0, 0))
 
@@ -542,3 +593,60 @@ def set_eol_annot(line0: Int, text: String) -> None:
 
 def fold_all(expand: Bool) -> None:
     _ = host.sci_send(SCI_FOLDALL, SC_FOLDACTION_EXPAND if expand else SC_FOLDACTION_CONTRACT, 0)
+
+
+def clear_git_markers() -> None:
+    _ = host.sci_send(SCI_MARKERDELETEALL, MARK_GIT_ADD, 0)
+    _ = host.sci_send(SCI_MARKERDELETEALL, MARK_GIT_MOD, 0)
+    _ = host.sci_send(SCI_MARKERDELETEALL, MARK_GIT_DEL, 0)
+
+
+def add_git_marker(line0: Int, kind: Int) -> None:
+    if line0 < 0:
+        return
+    var m = MARK_GIT_ADD
+    if kind == 2:
+        m = MARK_GIT_MOD
+    elif kind == 3:
+        m = MARK_GIT_DEL
+    _ = host.sci_send(SCI_MARKERADD, line0, m)
+
+
+def clear_bookmark_markers() -> None:
+    _ = host.sci_send(SCI_MARKERDELETEALL, MARK_BOOKMARK, 0)
+
+
+def add_bookmark_marker(line0: Int) -> None:
+    if line0 >= 0:
+        _ = host.sci_send(SCI_MARKERADD, line0, MARK_BOOKMARK)
+
+
+def has_run_marker(line0: Int) -> Bool:
+    if line0 < 0:
+        return False
+    return (Int(host.sci_send(SCI_MARKERGET, line0, 0)) & (1 << MARK_RUN)) != 0
+
+
+def get_selections() -> Int:
+    return max(1, Int(host.sci_send(SCI_GETSELECTIONS, 0, 0)))
+
+
+def get_main_selection() -> Int:
+    return max(0, Int(host.sci_send(SCI_GETMAINSELECTION, 0, 0)))
+
+
+def add_selection(caret: Int, anchor: Int) -> None:
+    _ = host.sci_send(SCI_ADDSELECTION, caret, anchor)
+
+
+def drop_selection(idx: Int) -> None:
+    if idx >= 0:
+        _ = host.sci_send(SCI_DROPSELECTIONN, idx, 0)
+
+
+def get_sel_n_start(idx: Int) -> Int:
+    return Int(host.sci_send(SCI_GETSELECTIONNSTART, idx, 0))
+
+
+def get_sel_n_end(idx: Int) -> Int:
+    return Int(host.sci_send(SCI_GETSELECTIONNEND, idx, 0))

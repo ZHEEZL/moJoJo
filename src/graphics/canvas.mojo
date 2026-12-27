@@ -89,6 +89,33 @@ struct Canvas:
             vertical,
         )
 
+    def rect_f(
+        self,
+        x: Float32,
+        y: Float32,
+        w: Float32,
+        h: Float32,
+        color: UInt32,
+        radius: Float32 = 0.0,
+        stroke: Float32 = 0.0,
+    ) -> None:
+        if w <= 0.0 or h <= 0.0:
+            return
+        host.draw_rect(self.surf, x, y, w, h, color, radius, stroke)
+
+    def svg_path(
+        self,
+        d: String,
+        x: Float32,
+        y: Float32,
+        size: Float32,
+        color: UInt32,
+        stroke: Float32 = 0.0,
+        fill: Bool = True,
+        evenodd: Bool = False,
+    ) -> None:
+        host.draw_svg_path(self.surf, d, x, y, size, color, stroke, fill, evenodd)
+
     def line_f(
         self, x1: Float32, y1: Float32, x2: Float32, y2: Float32, color: UInt32, width: Float32 = 1.25
     ) -> None:

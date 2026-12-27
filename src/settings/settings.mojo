@@ -24,6 +24,7 @@ struct Settings(Movable, Copyable, ImplicitlyCopyable):
     var shell: Int      # 0 = cmd.exe, 1 = PowerShell
     var minimap: Bool   # show editor minimap
     var breadcrumbs: Bool  # show editor breadcrumbs bar
+    var russian: Bool  # user-selected UI locale, independent of editor syntax
     var menu_bar: Bool  # show classic PyCharm main menu bar
 
 
@@ -45,6 +46,7 @@ def default_settings() -> Settings:
         shell=1,
         minimap=False,
         breadcrumbs=True,
+        russian=host.system_ui_russian(),
         menu_bar=False,
     )
 
@@ -116,6 +118,8 @@ def load_settings() -> Settings:
             s.minimap = _to_int(val) != 0
         elif key == "breadcrumbs":
             s.breadcrumbs = _to_int(val) != 0
+        elif key == "language" and (val == "en" or val == "ru"):
+            s.russian = val == "ru"
         elif key == "menu_bar":
             s.menu_bar = _to_int(val) != 0
     return s
@@ -157,6 +161,7 @@ def recent_add(mut s: Settings, path: String) -> None:
 
 def save_settings(s: Settings) -> None:
     var out = String()
+    out += "language=" + ("ru" if s.russian else "en") + "\n"
     out += "theme=" + String(s.theme) + "\n"
     out += "font_size=" + String(s.font_size) + "\n"
     out += "editor_font=" + s.editor_font + "\n"
@@ -295,3 +300,138 @@ def load_session() -> Session:
             if host.fs_exists(p):
                 sess.tabs.append(p)
     return sess^
+
+
+# ---------------------------------------------------------------------------
+# Per-project workspace state (PyCharm-style isolated tabs, cursors, tree, bookmarks)
+# Stored under %APPDATA%\moJoJo\workspaces\<fnv64>.cfg (never pollutes repos).
+# ---------------------------------------------------------------------------
+
+@fieldwise_init
+struct ProjectWorkspace(Movable, Copyable):
+    var project: String
+    var tabs: List[String]
+    var tab_lines: List[Int]
+    var tab_cols: List[Int]
+    var tab_scrolls: List[Int]
+    var active: Int
+    var expanded: List[String]
+    var bookmarks: List[String]  # "path|line|preview"
+
+
+def empty_project_workspace(project: String = "") -> ProjectWorkspace:
+    return ProjectWorkspace(
+        project,
+        List[String](),
+        List[Int](),
+        List[Int](),
+        List[Int](),
+        0,
+        List[String](),
+        List[String](),
+    )
+
+
+def _norm_project_key(root: String) -> String:
+    var s = str_strip(root).lower()
+    var out = String()
+    var n = s.byte_length()
+    var p = s.unsafe_ptr()
+    for i in range(n):
+        var c = Int(p[i])
+        if c == 47:
+            out += "\\"
+        else:
+            out += substr(s, i, i + 1)
+    while out.byte_length() > 3 and Int(out.unsafe_ptr()[out.byte_length() - 1]) == 92:
+        out = substr(out, 0, out.byte_length() - 1)
+    return out^
+
+
+def workspace_key(project_root: String) -> String:
+    """Deterministic 64-bit FNV-1a hex hash of normalized project root path."""
+    var norm = _norm_project_key(project_root)
+    var h: UInt64 = 14695981039346656037
+    var p = norm.unsafe_ptr()
+    for i in range(norm.byte_length()):
+        h ^= UInt64(Int(p[i]) & 0xFF)
+        h *= 1099511628211
+    var hex = "0123456789abcdef"
+    var out = String()
+    for shift in range(15, -1, -1):
+        var nib = Int((h >> UInt64(shift * 4)) & 0xF)
+        out += substr(hex, nib, nib + 1)
+    return out^
+
+
+def workspaces_dir() -> String:
+    return join(host.fs_config_dir(), "workspaces")
+
+
+def workspace_file(project_root: String) -> String:
+    return join(workspaces_dir(), workspace_key(project_root) + ".cfg")
+
+
+def save_project_workspace(ws: ProjectWorkspace) -> None:
+    if ws.project.byte_length() == 0:
+        return
+    _ = host.fs_mkdirs(workspaces_dir())
+    var out = String()
+    out += "project=" + ws.project + "\n"
+    out += "active=" + String(ws.active) + "\n"
+    for k in range(len(ws.tabs)):
+        var ln = ws.tab_lines[k] if k < len(ws.tab_lines) else 1
+        var cl = ws.tab_cols[k] if k < len(ws.tab_cols) else 1
+        var sc = ws.tab_scrolls[k] if k < len(ws.tab_scrolls) else 0
+        out += "tab=" + String(ln) + "|" + String(cl) + "|" + String(sc) + "|" + ws.tabs[k] + "\n"
+    for k in range(len(ws.expanded)):
+        if ws.expanded[k].byte_length() > 0:
+            out += "exp=" + ws.expanded[k] + "\n"
+    for k in range(len(ws.bookmarks)):
+        if ws.bookmarks[k].byte_length() > 0:
+            out += "bm=" + ws.bookmarks[k] + "\n"
+    _ = host.fs_write(workspace_file(ws.project), out)
+
+
+def load_project_workspace(project_root: String) -> ProjectWorkspace:
+    var ws = empty_project_workspace(project_root)
+    if project_root.byte_length() == 0:
+        return ws^
+    var text = host.fs_read(workspace_file(project_root))
+    if text.byte_length() == 0:
+        return ws^
+    var lines = split_lines(text)
+    for k in range(len(lines)):
+        var line = lines[k]
+        if line.byte_length() > 0 and Int(line.unsafe_ptr()[line.byte_length() - 1]) == 13:
+            line = substr(line, 0, line.byte_length() - 1)
+        if line.startswith("active="):
+            ws.active = _to_int(substr(line, 7, line.byte_length()))
+        elif line.startswith("tab="):
+            var rest = substr(line, 4, line.byte_length())
+            var p1 = str_find(rest, "|")
+            if p1 > 0:
+                var r1 = substr(rest, p1 + 1, rest.byte_length())
+                var p2 = str_find(r1, "|")
+                if p2 > 0:
+                    var r2 = substr(r1, p2 + 1, r1.byte_length())
+                    var p3 = str_find(r2, "|")
+                    if p3 > 0:
+                        var ln = max(1, _to_int(substr(rest, 0, p1)))
+                        var cl = max(1, _to_int(substr(r1, 0, p2)))
+                        var sc = max(0, _to_int(substr(r2, 0, p3)))
+                        var path = substr(r2, p3 + 1, r2.byte_length())
+                        if path.byte_length() > 0 and host.fs_exists(path):
+                            ws.tabs.append(path)
+                            ws.tab_lines.append(ln)
+                            ws.tab_cols.append(cl)
+                            ws.tab_scrolls.append(sc)
+        elif line.startswith("exp="):
+            var ep = substr(line, 4, line.byte_length())
+            if ep.byte_length() > 0 and host.fs_is_dir(ep):
+                ws.expanded.append(ep)
+        elif line.startswith("bm="):
+            var bm = substr(line, 3, line.byte_length())
+            if bm.byte_length() > 0:
+                ws.bookmarks.append(bm)
+    return ws^

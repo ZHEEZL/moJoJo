@@ -19,6 +19,17 @@
 
 ---
 
+## Language and editor support
+
+**Русский интерфейс** можно включить на стартовом экране или в верхней части окна настроек (`Ctrl+Alt+S`). Для быстрого переключения нажмите `Ctrl+E`, введите **язык** и выберите команду. Выбор сохраняется сразу. Команды можно искать по-русски и по-английски.
+
+Choose **English** or **Русский** on the welcome screen or in the Settings header. The initial language follows the Windows display language for Russian and defaults to English otherwise. The choice takes effect immediately and is stored in `%APPDATA%\moJoJo\settings.cfg` as `language=en` or `language=ru`. Press `Ctrl+E` and search for **language** to switch from the keyboard. Try **Save File** or **Сохранить файл** with either language selected. Source code, file names, plugin content and output from external tools keep their original text.
+
+The editor shows the detected language in the status bar when space permits. It highlights JavaScript, TypeScript and SQL in addition to the existing Mojo, Python, C-family, Markdown, JSON and configuration file modes. JSX and TSX use the corresponding script lexer. Build, run and formatting commands target Mojo.
+
+- `Ctrl+/` toggles line comments after indentation using `//` for JavaScript, TypeScript and C-family files, `--` for SQL, `;` for INI and `#` for Mojo, Python and shell scripts. Markdown, JSON and plain text are left unchanged.
+- `Ctrl+G` accepts a one-based line or a line and column such as `12:8`. The editor accounts for tabs and UTF-8 characters.
+
 ## Highlights
 
 - **PyCharm New UI Layout & Typography**
@@ -84,6 +95,8 @@
 ## Quick Start
 
 ### 1. Releases
+For Windows x64, download the **Setup-x64.msi** installer from [the latest release](https://github.com/ZHEEZL/moJoJo/releases/latest) and launch **moJoJo** from Start. It installs under your user profile and leaves projects and preferences intact on uninstall. The Mojo SDK is installed separately.
+
 Check [**GitHub Releases**](https://github.com/ZHEEZL/moJoJo/releases):
 - Full portable IDE archive: `moJoJo-<version>-win-x64.zip` (contains `moJoJo.exe`, `mojojo_host.dll`, `Scintilla.dll`, runtime DLLs, and bundled JetBrains Mono fonts).
 - Note: automated GitHub Actions builds on `windows-latest` attach only `mojojo-host-<version>-win-x64.zip` (the native C++ host DLL + Scintilla) unless the `MOJO_SDK_URL` repository secret points to a native Windows x64 Mojo SDK archive, or a maintainer uploads the full `moJoJo-<version>-win-x64.zip` package directly to the release.
@@ -103,11 +116,13 @@ Requirements:
 # Optimized Release build (-O3)
 .\build.ps1 -Release -MojoCmd C:\path\to\mojo.cmd
 
-# Verify all 148 Scintilla constants against Scintilla.h
+# Verify the Scintilla constants against Scintilla.h
 powershell -ExecutionPolicy Bypass -File scripts\verify_scintilla_consts.ps1
 
 # Package portable ZIP + SHA256SUMS.txt into build\release\
-.\scripts\package_release.ps1 -Version 1.0.0
+.\scripts\package_release.ps1 -Version 1.1.0
+# Build the per-user MSI from that same directory with WiX Toolset 5
+.\scripts\build_installer.ps1 -Version 1.1.0
 ```
 
 ---
@@ -162,7 +177,7 @@ Supported `kind` values:
 | Duplicate / Delete Line | `Ctrl+D` / `Ctrl+Shift+K` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) |
 | Find / Replace / Find in Files | `Ctrl+F` / `Ctrl+H` / `Ctrl+Shift+F` |
-| Go to Line / Toggle Bottom Panel | `Ctrl+G` / `Ctrl+J` |
+| Go to Line or Line:Column / Toggle Bottom Panel | `Ctrl+G` / `Ctrl+J` |
 
 ---
 
@@ -176,8 +191,8 @@ native/
   mc_gfx.cpp         Win32 frameless window, Direct2D/DirectWrite display list replay, owned popups
   mc_sys.cpp         Scintilla 5.7 bridge, ConPTY terminal, direct process spawning, atomic I/O, dialogs
 src/
-  ui/                PyCharm New UI renderer, Menu Bar, Settings, Welcome Screen, 9 themes, vector icons
-  editor/            Mojo lexer, fold calculator, Scintilla 5.7 typed bindings
+  ui/                UI, English/Russian labels, menus, settings, welcome screen, themes, icons
+  editor/            File-type lexers, language-aware commands, fold calculator, Scintilla 5.7 bindings
   language/          Mojo stdlib DB (34 modules), smart completion, hover resolver, formatter, palette
   plugins/           Plugin manifest loader, Marketplace catalog, sandboxed project-plugin checks
   compiler/          SDK auto-detection, async runner, JSON diagnostic parser, LLVM/ASM emit
@@ -191,7 +206,7 @@ src/
 
 Two GitHub Actions workflows live in `.github/workflows/`:
 
-- **[`ci.yml`](.github/workflows/ci.yml)** — runs on every push/PR to `main` on `windows-latest`: verifies all 148 Scintilla constants against upstream `Scintilla.h`, validates all PowerShell scripts, builds `mojojo_host.dll`, and additionally compiles `moJoJo.exe` if the `MOJO_SDK_URL` secret is configured.
+- **[`ci.yml`](.github/workflows/ci.yml)** — runs on every push/PR to `main` on `windows-latest`: verifies the Scintilla constants against upstream `Scintilla.h`, validates all PowerShell scripts, builds `mojojo_host.dll`, and additionally compiles `moJoJo.exe` if the `MOJO_SDK_URL` secret is configured.
 - **[`release.yml`](.github/workflows/release.yml)** — triggers on version tags (`v*`) or `workflow_dispatch`: builds `mojojo-host-<ver>-win-x64.zip` (or the full `moJoJo-<ver>-win-x64.zip` when `MOJO_SDK_URL` is configured) with `SHA256SUMS.txt` and publishes a GitHub Release.
 
 ---

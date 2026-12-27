@@ -238,14 +238,14 @@ def refresh_git(root: String, branch_filter: String = "") -> GitState:
             if b.byte_length() > 0 and str_find(b, "/") > 0 and str_find(b, "HEAD") < 0:
                 remotes.append(b)
 
-    # 3) Commit history log (for PyCharm Git Log)
+    # 3) Commit history log (for PyCharm Git Log: --all --topo-order shows full multi-branch graph!)
     var commits = List[GitCommit]()
     var log_args = String(
-        "log -n 60 --date=format:%d.%m.%Y,%H:%M --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1f%P"
+        "log --all --topo-order -n 80 --date=format:%d.%m.%Y,%H:%M --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1f%P"
     )
     if branch_filter.byte_length() > 0 and not starts_with(branch_filter, "-"):
         log_args = (
-            "log -n 60 " + win_quote_arg(branch_filter)
+            "log --topo-order -n 80 " + win_quote_arg(branch_filter)
             + " --date=format:%d.%m.%Y,%H:%M --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1f%P"
         )
     var lg_res = host.proc_run_direct(git_exe, log_args, top, 3500)
@@ -350,6 +350,23 @@ def git_diff(root: String, rel_path: String) -> String:
     if res2[0] == 0 and str_strip(res2[1]).byte_length() > 0:
         return res2[1]
     return "[No diff available — file may be untracked or clean]"
+
+
+def git_commit_diff(root: String, commit_hash: String, rel_path: String = "") -> String:
+    """Return unified diff for a historical commit (optionally scoped to one file)."""
+    if root.byte_length() == 0 or commit_hash.byte_length() == 0 or starts_with(commit_hash, "-"):
+        return ""
+    var git_exe = git_exe_path()
+    var top = git_repo_root(root)
+    if git_exe.byte_length() == 0 or top.byte_length() == 0:
+        return "[git.exe not found or not a Git repository]"
+    var args = "-c core.quotepath=false show --no-color --stat --patch " + win_quote_arg(commit_hash)
+    if rel_path.byte_length() > 0:
+        args = "-c core.quotepath=false show --no-color --patch " + win_quote_arg(commit_hash) + " -- " + win_quote_arg(rel_path)
+    var res = host.proc_run_direct(git_exe, args, top, 4000)
+    if res[0] == 0 and str_strip(res[1]).byte_length() > 0:
+        return res[1]
+    return "[No diff output for commit " + commit_hash + "]"
 
 
 def git_stage_all(root: String) -> Tuple[Bool, String]:

@@ -31,6 +31,12 @@ comptime POPUP_PALETTE = 11
 comptime POPUP_PROJECTS = 12
 comptime POPUP_THEME = 13
 comptime POPUP_GIT_BRANCHES = 14
+comptime POPUP_STRUCTURE = 15
+comptime POPUP_INTENTIONS = 16
+comptime POPUP_BOOKMARKS = 17
+comptime POPUP_FILE_INPUT = 18
+comptime POPUP_DIFF = 19
+comptime POPUP_OPEN_PROJECT = 20
 
 # --- left/right tool window modes -----------------------------------------
 comptime LEFT_PROJECT = 0
@@ -44,6 +50,7 @@ comptime BOT_TERMINAL = 2
 comptime BOT_SEARCH = 3
 comptime BOT_GIT = 4
 comptime BOT_EMIT = 5
+comptime BOT_TODO = 6
 
 # --- actions ---------------------------------------------------------------
 comptime A_NONE = 0
@@ -264,6 +271,42 @@ comptime A_GIT_POPUP_SUBMIT = 235
 comptime A_GIT_POPUP_BACK = 236
 comptime A_GIT_FETCH = 237
 comptime A_GIT_OPEN_COMMIT = 238
+comptime A_NAV_BACK = 240
+comptime A_NAV_FORWARD = 241
+comptime A_STRUCT_POPUP = 242
+comptime A_STRUCT_POPUP_PICK = 243
+comptime A_INTENTION_PICK = 244
+comptime A_OPTIMIZE_IMPORTS = 245
+comptime A_BOOKMARK_TOGGLE = 246
+comptime A_BOOKMARK_POPUP = 247
+comptime A_BOOKMARK_PICK = 248
+comptime A_BOOKMARK_DEL = 249
+comptime A_MC_ADD_NEXT = 250
+comptime A_MC_DROP_LAST = 251
+comptime A_MC_SELECT_ALL = 252
+comptime A_TODO_REFRESH = 253
+comptime A_TODO_FILTER = 254
+comptime A_TODO_PICK = 255
+comptime A_PALETTE_SCOPE = 256
+comptime A_TREE_NEW_FILE = 257
+comptime A_TREE_NEW_DIR = 258
+comptime A_TREE_RENAME = 259
+comptime A_TREE_DELETE = 260
+comptime A_TREE_COPY_PATH = 261
+comptime A_TREE_REVEAL = 262
+comptime A_FILE_INPUT_APPLY = 263
+comptime A_FILE_INPUT_CLOSE = 264
+comptime A_FILE_INPUT_FIELD = 265
+comptime A_TAB_CLOSE_OTHERS = 266
+comptime A_TAB_CLOSE_ALL = 267
+comptime A_TAB_COPY_PATH = 268
+comptime A_TAB_REVEAL = 269
+comptime A_GIT_SHOW_DIFF = 270
+comptime A_DIFF_CLOSE = 271
+comptime A_OPEN_PROJ_THIS = 272
+comptime A_OPEN_PROJ_NEW = 273
+comptime A_OPEN_PROJ_CANCEL = 274
+comptime A_UI_LANGUAGE = 275
 
 
 @fieldwise_init
@@ -312,6 +355,20 @@ struct PaletteItem(Movable, Copyable, ImplicitlyCopyable):
     var path: String
     var line: Int
     var score: Int
+
+
+@fieldwise_init
+struct NavSpot(Movable, Copyable, ImplicitlyCopyable):
+    var path: String
+    var line: Int     # 1-based
+    var col: Int      # 1-based
+
+
+@fieldwise_init
+struct Bookmark(Movable, Copyable, ImplicitlyCopyable):
+    var path: String
+    var line: Int     # 1-based
+    var preview: String
 
 
 def menu_item(label: String, shortcut: String, action: Int) -> PopupItem:

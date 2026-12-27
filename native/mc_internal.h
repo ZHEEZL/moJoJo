@@ -85,6 +85,7 @@ enum McCmdType {
     CMD_PUSHCLIP = 7,
     CMD_POPCLIP = 8,
     CMD_GRAD_RECT = 9,
+    CMD_SVG_PATH = 10,
 };
 
 struct McCmd {

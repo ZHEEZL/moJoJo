@@ -38,6 +38,7 @@ comptime SCIN_MODIFIED = 2008
 comptime SCIN_MARGINCLICK = 2010
 comptime SCIN_DWELLSTART = 2016
 comptime SCIN_DWELLEND = 2017
+comptime SCIN_CTRL_CLICK = 9001
 
 # --- text alignment flags --------------------------------------------------
 comptime TA_CENTER = 1
@@ -84,6 +85,9 @@ comptime VK_F5 = 116
 comptime VK_F6 = 117
 comptime VK_F7 = 118
 comptime VK_F9 = 120
+comptime VK_F11 = 122
+comptime VK_F12 = 123
+comptime VK_DOUBLE_SHIFT = 0xFFFF
 comptime VK_OEM_PLUS = 187
 comptime VK_OEM_COMMA = 188
 comptime VK_OEM_MINUS = 189
@@ -319,6 +323,34 @@ def draw_poly(
         width,
         Int32(1) if closed else Int32(0),
         Int32(1) if fill else Int32(0),
+    )
+
+
+def draw_svg_path(
+    s: Int,
+    d: String,
+    x: Float32,
+    y: Float32,
+    size: Float32,
+    color: UInt32,
+    stroke: Float32 = 0.0,
+    fill: Bool = True,
+    evenodd: Bool = False,
+):
+    var n = d.byte_length()
+    if n == 0:
+        return
+    external_call["mc_draw_svg_path", NoneType](
+        Int32(s),
+        d.unsafe_ptr(),
+        Int32(n),
+        x,
+        y,
+        size,
+        color,
+        stroke,
+        Int32(1) if fill else Int32(0),
+        Int32(1) if evenodd else Int32(0),
     )
 
 
@@ -689,6 +721,16 @@ def proc_close(id: Int):
 
 
 # --- dialogs / clipboard / shell ------------------------------------------
+def system_ui_russian() -> Bool:
+    return external_call["mc_system_ui_russian", Int32]() != 0
+
+
+def set_ui_language(russian: Bool, welcome_title: String) -> None:
+    external_call["mc_set_ui_language", NoneType](
+        Int32(1 if russian else 0), welcome_title.unsafe_ptr(), Int32(welcome_title.byte_length())
+    )
+
+
 def dialog_open_file(title: String, init_dir: String, buf: List[Byte]) -> String:
     var ok = external_call["mc_dialog_open_file", Int32](
         title.unsafe_ptr(), Int32(title.byte_length()),
@@ -748,6 +790,19 @@ def clipboard_get(buf: List[Byte]) -> String:
 
 def open_url(url: String):
     external_call["mc_open_url", NoneType](url.unsafe_ptr(), Int32(url.byte_length()))
+
+
+def launch_new_window(path: String) -> Bool:
+    return (
+        external_call["mc_launch_new_window", Int32](
+            path.unsafe_ptr(), Int32(path.byte_length())
+        )
+        != 0
+    )
+
+
+def reveal_in_explorer(path: String):
+    external_call["mc_reveal_in_explorer", NoneType](path.unsafe_ptr(), Int32(path.byte_length()))
 
 
 def msgbox(title: String, text: String):
@@ -830,6 +885,22 @@ def fs_copy(src: String, dst: String) -> Bool:
 
 def fs_remove(path: String) -> Bool:
     return external_call["mc_fs_remove", Int32](path.unsafe_ptr(), Int32(path.byte_length())) != 0
+
+
+def fs_rename(old_path: String, new_path: String) -> Bool:
+    return (
+        external_call["mc_fs_rename", Int32](
+            old_path.unsafe_ptr(),
+            Int32(old_path.byte_length()),
+            new_path.unsafe_ptr(),
+            Int32(new_path.byte_length()),
+        )
+        != 0
+    )
+
+
+def fs_remove_dir(path: String) -> Bool:
+    return external_call["mc_fs_remove_dir", Int32](path.unsafe_ptr(), Int32(path.byte_length())) != 0
 
 
 def fs_list(dir: String) -> String:

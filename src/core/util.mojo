@@ -247,30 +247,24 @@ def strip_ansi(text: String) -> String:
 
 def project_initials(name: String) -> String:
     """Return 2-letter uppercase avatar initials like PyCharm project badges."""
-    var n = name.byte_length()
-    if n == 0:
-        return "MJ"
     var first = ""
-    var second = ""
+    var fallback = ""
     var want_next = False
-    for i in range(n):
-        var c = Int(name.unsafe_ptr()[i])
+    for cp in name.codepoints():
+        var c = Int(cp)
         var is_sep = c == 45 or c == 95 or c == 32 or c == 46
         if is_sep:
-            want_next = first.byte_length() > 0 and second.byte_length() == 0
+            want_next = first.byte_length() > 0
             continue
         if first.byte_length() == 0:
-            first = substr(name, i, i + 1).upper()
-        elif second.byte_length() == 0 and (want_next or (c >= 65 and c <= 90)):
-            second = substr(name, i, i + 1).upper()
-            break
-    if second.byte_length() == 0 and n >= 2:
-        for i in range(1, n):
-            var c = Int(name.unsafe_ptr()[i])
-            if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57):
-                second = substr(name, i, i + 1).upper()
-                break
-    return first + second
+            first = String(cp).upper()
+        elif want_next or cp.is_ascii_upper() or (not cp.is_ascii() and String(cp).isupper()):
+            return first + String(cp).upper()
+        elif fallback.byte_length() == 0 and (
+            cp.is_ascii_lower() or cp.is_ascii_digit() or not cp.is_ascii()
+        ):
+            fallback = String(cp).upper()
+    return first + fallback if first.byte_length() > 0 else "MJ"
 
 
 def project_badge_colors(name: String) -> Tuple[UInt32, UInt32]:
@@ -295,30 +289,29 @@ def project_badge_colors(name: String) -> Tuple[UInt32, UInt32]:
 
 
 def fuzzy_match(text: String, query: String) -> Int:
-    """Simple case-insensitive subsequence match score (0 = no match, higher = better)."""
-    var qlen = query.byte_length()
-    if qlen == 0:
+    """Score Unicode subsequences, preferring prefixes and contiguous matches."""
+    if query.byte_length() == 0:
         return 1
     var t = text.lower()
     var q = query.lower()
     var direct = str_find(t, q)
     if direct == 0:
-        return 1000 - min(500, t.byte_length())
+        return 1000 - min(500, t.count_codepoints())
     if direct > 0:
-        return 600 - min(300, direct * 4) - min(200, t.byte_length())
-    var qi = 0
-    var ti = 0
+        var pos = StringSpan(t)[byte=0:direct].count_codepoints()
+        return 600 - min(300, pos * 4) - min(200, t.count_codepoints())
+    # UTF-8 bytes from unrelated characters must never form a match.
+    var chars = q.codepoints()
+    var target = chars.next()
     var score = 0
     var streak = 0
-    var tn = t.byte_length()
-    while ti < tn and qi < qlen:
-        if Int(t.unsafe_ptr()[ti]) == Int(q.unsafe_ptr()[qi]):
+    for cp in t.codepoints():
+        if cp == target.value():
             streak += 1
             score += 10 + streak * 5
-            qi += 1
+            target = chars.next()
+            if not target:
+                return max(1, score - t.count_codepoints())
         else:
             streak = 0
-        ti += 1
-    if qi < qlen:
-        return 0
-    return max(1, score - tn)
+    return 0
