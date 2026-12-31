@@ -1,11 +1,24 @@
-# Builds the native host DLL (mojojo_host.dll) and stages its import library + Scintilla.
-param([switch]$Clean)
+# Builds the native host DLL (mojojo_host.dll), compiles Win32 app resources, and stages Scintilla.
+param(
+    [switch]$Clean,
+    [string]$Version = ''
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$versionScript = Join-Path $PSScriptRoot 'version.ps1'
+if ($Version) {
+    $Version = & $versionScript -Version $Version
+} else {
+    $Version = & $versionScript
+}
+$verParts = $Version.Split('.')
+$verMajor = [int]$verParts[0]
+$verMinor = [int]$verParts[1]
+$verPatch = [int]$verParts[2]
 $bin = Join-Path $root 'build\bin'
 $obj = Join-Path $root 'build\obj'
 New-Item -ItemType Directory -Force -Path $bin, $obj | Out-Null
-if ($Clean) { Remove-Item -Force -ErrorAction SilentlyContinue "$obj\*.obj", "$bin\mojojo_host.*" }
+if ($Clean) { Remove-Item -Force -ErrorAction SilentlyContinue "$obj\*.obj", "$obj\*.res", "$bin\mojojo_host.*" }
 
 function Find-VcVars64 {
     if ($env:VCVARS64 -and (Test-Path $env:VCVARS64)) { return $env:VCVARS64 }
@@ -30,8 +43,10 @@ function Find-VcVars64 {
 }
 
 $vcvars = Find-VcVars64
-$src = @('native\mc_gfx.cpp', 'native\mc_sys.cpp')
-$cl = "call `"$vcvars`" >nul && cl /nologo /std:c++17 /O2 /EHsc /utf-8 /LD $($src -join ' ') /Fe:`"$bin\mojojo_host.dll`" /Fo:`"$obj\\`" /link /IMPLIB:`"$bin\mojojo_host.lib`" d2d1.lib dwrite.lib dwmapi.lib uxtheme.lib ole32.lib shell32.lib user32.lib gdi32.lib advapi32.lib oleacc.lib"
+$src = @('native\mc_gfx.cpp', 'native\mc_sys.cpp', 'native\mc_debug.cpp')
+$res = Join-Path $obj 'mojojo.res'
+$rc = "rc /nologo /d MC_VER_MAJOR=$verMajor /d MC_VER_MINOR=$verMinor /d MC_VER_PATCH=$verPatch /d `"MC_VER_STR=\`"$Version\`"`" /fo `"$res`" native\mojojo.rc"
+$cl = "call `"$vcvars`" >nul && $rc && cl /nologo /std:c++17 /O2 /EHsc /utf-8 /LD $($src -join ' ') /Fe:`"$bin\mojojo_host.dll`" /Fo:`"$obj\\`" /link /IMPLIB:`"$bin\mojojo_host.lib`" d2d1.lib dwrite.lib dwmapi.lib uxtheme.lib ole32.lib shell32.lib user32.lib gdi32.lib advapi32.lib oleacc.lib winhttp.lib bcrypt.lib dbgeng.lib"
 Push-Location $root
 try {
     $out = cmd /c $cl 2>&1 | Out-String

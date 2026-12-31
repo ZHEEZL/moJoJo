@@ -6,10 +6,13 @@ alias / comptime / top-level var / let, with indentation depth, line number,
 signature and docstring.
 """
 
-from std.collections import List
+from std.collections import Dict, List
+from src.editor.lexer import lex_names, NameScan, LexResult
+from src.language.scopes import Scopes, analyze, identifier_byte
 from src.platform import host
+from src.language.modules import ModuleMap
 from src.core.util import substr, split_lines, str_strip, starts_with, str_find, trim_cr
-from src.core.paths import join, ext_lower
+from src.core.paths import join, ext_lower, path_eq
 
 comptime SYM_FUNC = 0
 comptime SYM_STRUCT = 1
@@ -219,16 +222,82 @@ def index_text(text: String, path: String) -> List[Symbol]:
     return out^
 
 
+@fieldwise_init
+struct FileReferences(Movable):
+    var path: String
+    var counts: Dict[String, Int]
+
+
+struct UsageIndex(Movable):
+    """Per-file lexical counts, replaced when an editor buffer supersedes disk."""
+    var files: List[FileReferences]
+    var partial: Bool
+    var root: String
+
+    def __init__(out self):
+        self.files = List[FileReferences]()
+        self.partial = False
+        self.root = ""
+
+    def update(mut self, path: String, text: String) -> LexResult:
+        var tree = Scopes()
+        return self.update_scoped(path, text, tree)
+
+    def update_scoped(mut self, path: String, text: String, mut tree: Scopes) -> LexResult:
+        var scan = NameScan(text.byte_length() <= 2097152)
+        var lx = lex_names(text, scan)
+        var counts = Dict[String, Int]()
+        if scan.enabled:
+            tree = analyze(text, lx)
+            var modules = ModuleMap(self.root, path)
+            counts = modules.collect(tree, scan)
+        else:
+            tree = Scopes()
+            self.partial = True
+        var item = FileReferences(path, counts^)
+        for k in range(len(self.files)):
+            if path_eq(self.files[k].path, path):
+                self.files[k] = item^
+                return lx^
+        self.files.append(item^)
+        return lx^
+
+    def count(self, name: String, target: String = "") -> Int:
+        var result = 0
+        var key = target.lower() + "|" + name
+        for k in range(len(self.files)):
+            if target.byte_length() > 0:
+                result += self.files[k].counts.get(key, 0)
+                result += self.files[k].counts.get("|" + name, 0)
+            else:
+                result += self.files[k].counts.get(name, 0)
+        return result
+
+
 def index_project(root: String) -> List[Symbol]:
+    var usage = UsageIndex()
+    return index_project_with_usages(root, usage)
+
+
+def index_project_with_usages(root: String, mut usage: UsageIndex) -> List[Symbol]:
+    usage = UsageIndex()
+    usage.root = root
     var out = List[Symbol]()
     if root.byte_length() == 0:
         return out^
     var files = List[String]()
     _collect_files(files, root, 0)
+    usage.partial = len(files) >= MAX_INDEX_FILES
     for f in range(len(files)):
         if len(out) >= MAX_INDEX_SYMBOLS:
+            usage.partial = True
             break
-        var syms = index_file(files[f])
+        var text = host.fs_read(files[f])
+        if text.byte_length() <= 2097152:
+            _ = usage.update(files[f], text)
+        else:
+            usage.partial = True
+        var syms = index_text(text, files[f])
         for s in range(len(syms)):
             out.append(syms[s].copy())
     return out^
@@ -335,21 +404,11 @@ def completions(syms: List[Symbol], prefix: String, limit: Int) -> List[Symbol]:
 
 def word_at(text: String, pos_in: Int) -> String:
     var n = text.byte_length()
-    var pos = pos_in
-    if pos > n:
-        pos = n
+    var pos = min(n, max(0, pos_in))
     var b = pos
-    while b > 0:
-        var c = Int(text.unsafe_ptr()[b - 1])
-        var ok = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
-        if not ok:
-            break
+    while b > 0 and identifier_byte(Int(text.unsafe_ptr()[unsafe_offset=b - 1])):
         b -= 1
     var e = pos
-    while e < n:
-        var c2 = Int(text.unsafe_ptr()[e])
-        var ok2 = (c2 >= 48 and c2 <= 57) or (c2 >= 65 and c2 <= 90) or (c2 >= 97 and c2 <= 122) or c2 == 95
-        if not ok2:
-            break
+    while e < n and identifier_byte(Int(text.unsafe_ptr()[unsafe_offset=e])):
         e += 1
     return substr(text, b, e)

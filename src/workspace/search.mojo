@@ -1,9 +1,12 @@
 """Project-wide text search, find usages, and safe Mojo symbol rename."""
 
-from std.collections import List
+from std.collections import Dict, List
+from src.editor.lexer import NameScan, lex_names
+from src.language.scopes import Scopes, analyze, local_scopes, ARG_LABEL
 from src.platform import host
-from src.core.util import substr, split_lines, str_find, str_find_from, trim_cr
-from src.core.paths import join, ext_lower
+from src.language.modules import ModuleMap
+from src.core.util import strip_bom, substr, split_lines, str_strip, str_find, str_find_from, trim_cr
+from src.core.paths import join, ext_lower, path_eq
 
 comptime MAX_FILES = 4000
 comptime MAX_MATCHES = 500
@@ -87,6 +90,137 @@ def _ci_find(hay: String, needle_lower: String) -> Int:
     return str_find(hay.lower(), needle_lower)
 
 
+def _match_file_mask(path: String, mask_in: String) -> Bool:
+    var mask = str_strip(mask_in).lower()
+    if mask.byte_length() == 0 or mask == "*" or mask == "*.*":
+        return True
+    var pl = path.lower()
+    # Support comma/semicolon-separated patterns like `*.mojo, *.cpp`
+    var s = 0
+    for i in range(mask.byte_length() + 1):
+        var at_end = (i == mask.byte_length())
+        var c = Int(mask.unsafe_ptr()[unsafe_offset=i]) if not at_end else 44
+        if at_end or c == 44 or c == 59:
+            var pat = str_strip(substr(mask, s, i))
+            if pat.byte_length() > 0:
+                if pat.startswith("*"):
+                    var suf = substr(pat, 1, pat.byte_length())
+                    if pl.byte_length() >= suf.byte_length() and substr(pl, pl.byte_length() - suf.byte_length(), pl.byte_length()) == suf:
+                        return True
+                elif str_find(pl, pat) >= 0:
+                    return True
+            s = i + 1
+    return False
+
+
+def search_project_ex(
+    root: String, query: String, case_sensitive: Bool, whole_word: Bool, file_mask: String
+) -> List[Match]:
+    """PyCharm Find in Files search with Match Case, Whole Words, and File Mask (`*.mojo`)."""
+    var out = List[Match]()
+    var q = query if case_sensitive else query.lower()
+    if q.byte_length() == 0 or root.byte_length() == 0:
+        return out^
+    var files = List[String]()
+    _collect(files, root, 0, False)
+    var qlen = q.byte_length()
+    for fi in range(len(files)):
+        if len(out) >= MAX_MATCHES:
+            break
+        var path = files[fi]
+        if not _match_file_mask(path, file_mask):
+            continue
+        var size = host.fs_size(path)
+        if size <= 0 or size > MAX_FILE_BYTES:
+            continue
+        if host.fs_is_binary(path) != 0:
+            continue
+        var text = host.fs_read(path)
+        if text.byte_length() == 0:
+            continue
+        var lines = split_lines(text)
+        for li in range(len(lines)):
+            if len(out) >= MAX_MATCHES:
+                break
+            var line = trim_cr(lines[li])
+            var hay = line if case_sensitive else line.lower()
+            var pos = 0
+            while pos < hay.byte_length():
+                var idx = str_find_from(hay, q, pos)
+                if idx < 0:
+                    break
+                var ok = True
+                if whole_word:
+                    if idx > 0 and _ident_byte(Int(hay.unsafe_ptr()[unsafe_offset=idx - 1])):
+                        ok = False
+                    if idx + qlen < hay.byte_length() and _ident_byte(Int(hay.unsafe_ptr()[unsafe_offset=idx + qlen])):
+                        ok = False
+                if ok:
+                    out.append(Match(path, li + 1, idx + 1, line))
+                    break
+                pos = idx + max(1, qlen)
+    return out^
+
+
+def replace_in_project(
+    root: String,
+    query: String,
+    replacement: String,
+    case_sensitive: Bool,
+    whole_word: Bool,
+    file_mask: String,
+) -> Tuple[Int, Int]:
+    """PyCharm Replace in Files: returns `(replacements_count, files_modified)`."""
+    var q = query if case_sensitive else query.lower()
+    var qlen = q.byte_length()
+    if qlen == 0 or root.byte_length() == 0:
+        return (0, 0)
+    var files = List[String]()
+    _collect(files, root, 0, False)
+    var total = 0
+    var fmod = 0
+    for fi in range(len(files)):
+        var path = files[fi]
+        if not _match_file_mask(path, file_mask):
+            continue
+        var size = host.fs_size(path)
+        if size <= 0 or size > MAX_FILE_BYTES:
+            continue
+        if host.fs_is_binary(path) != 0:
+            continue
+        var text = host.fs_read(path)
+        if text.byte_length() == 0:
+            continue
+        var hay = text if case_sensitive else text.lower()
+        var out = String()
+        var last = 0
+        var pos = 0
+        var fcnt = 0
+        while pos < hay.byte_length():
+            var idx = str_find_from(hay, q, pos)
+            if idx < 0:
+                break
+            var ok = True
+            if whole_word:
+                if idx > 0 and _ident_byte(Int(hay.unsafe_ptr()[unsafe_offset=idx - 1])):
+                    ok = False
+                if idx + qlen < hay.byte_length() and _ident_byte(Int(hay.unsafe_ptr()[unsafe_offset=idx + qlen])):
+                    ok = False
+            if ok:
+                out += substr(text, last, idx) + replacement
+                last = idx + qlen
+                pos = last
+                fcnt += 1
+            else:
+                pos = idx + 1
+        if fcnt > 0:
+            out += substr(text, last, text.byte_length())
+            if host.fs_write(path, out):
+                total += fcnt
+                fmod += 1
+    return (total, fmod)
+
+
 def search_project(root: String, query: String, case_sensitive: Bool) -> List[Match]:
     var out = List[Match]()
     var q = query if case_sensitive else query.lower()
@@ -119,143 +253,93 @@ def _ident_byte(c: Int) -> Bool:
     return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
 
 
-def _word_at_line(line: String, start: Int, word: String) -> Bool:
-    var n = line.byte_length()
-    var m = word.byte_length()
-    if start < 0 or start + m > n:
-        return False
-    if start > 0 and _ident_byte(Int(line.unsafe_ptr()[start - 1])):
-        return False
-    if start + m < n and _ident_byte(Int(line.unsafe_ptr()[start + m])):
-        return False
-    return substr(line, start, start + m) == word
+def _append_matches(mut out: List[Match], path: String, text: String, positions: List[Int]):
+    var pos = 0
+    var start = 0
+    var line = 1
+    var end = -1
+    var preview = String()
+    for hit in positions:
+        if len(out) >= MAX_MATCHES:
+            break
+        while pos < hit:
+            if Int(text.unsafe_ptr()[pos]) == 10:
+                line += 1
+                start = pos + 1
+            pos += 1
+        if end < hit:
+            end = str_find_from(text, "\n", hit)
+            if end < 0:
+                end = text.byte_length()
+            preview = trim_cr(substr(text, start, end))
+        out.append(Match(path, line, hit - start + 1, preview))
 
 
-def find_usages(root: String, word: String) -> List[Match]:
+def local_usages(path: String, text: String, scopes: Scopes, idx: Int) -> List[Match]:
+    var out = List[Match]()
+    _append_matches(out, path, text, scopes.positions(idx, False))
+    return out^
+
+
+def find_usages(root: String, word: String, buffers: Dict[String, String] = Dict[String, String](), target: String = "") -> List[Match]:
+    """Use code references only. Buffer keys are normalized Windows paths."""
     var out = List[Match]()
     if word.byte_length() == 0 or root.byte_length() == 0:
         return out^
     var files = List[String]()
     _collect(files, root, 0, True)
-    for fi in range(len(files)):
+    for path in files:
         if len(out) >= MAX_MATCHES:
             break
-        var path = files[fi]
-        var size = host.fs_size(path)
-        if size <= 0 or size > MAX_FILE_BYTES:
+        var key = path.lower().replace("/", "\\")
+        var text: String
+        if key in buffers:
+            text = buffers.get(key, "")
+        else:
+            var size = host.fs_size(path)
+            if size <= 0 or size > MAX_FILE_BYTES:
+                continue
+            text = strip_bom(host.fs_read(path))
+        if text.byte_length() == 0 or text.byte_length() > MAX_FILE_BYTES or str_find(text, word) < 0:
             continue
-        var text = host.fs_read(path)
-        if text.byte_length() == 0:
-            continue
-        var lines = split_lines(text)
-        for li in range(len(lines)):
-            if len(out) >= MAX_MATCHES:
-                break
-            var line = trim_cr(lines[li])
-            var pos = 0
-            while pos < line.byte_length():
-                var at = str_find_from(line, word, pos)
-                if at < 0:
-                    break
-                if _word_at_line(line, at, word):
-                    out.append(Match(path, li + 1, at + 1, line))
-                pos = at + max(1, word.byte_length())
+        var scan = NameScan(True)
+        var lx = lex_names(text, scan)
+        var scopes = analyze(text, lx)
+        var modules = ModuleMap(root, path)
+        _ = modules.collect(scopes, scan, word, target)
+        _append_matches(out, path, text, scan.positions)
     return out^
 
 
 def _rename_text_code_only(
-    text: String, old_word: String, new_word: String, apply: Bool
+    text: String, old_word: String, new_word: String, apply: Bool, root: String, path: String, target: String
 ) -> Tuple[Int, String]:
-    """Scan/replace whole-word `old_word` in code only (skipping # comments and strings)."""
-    var n = text.byte_length()
-    var m = old_word.byte_length()
-    if n == 0 or m == 0:
+    """Restrict project renames to code outside local bindings."""
+    if old_word.byte_length() == 0 or str_find(text, old_word) < 0:
         return (0, text if apply else String())
-    var ptr = text.unsafe_ptr()
-    var wptr = old_word.unsafe_ptr()
-    var out = String()
-    var last = 0
+    var tree = local_scopes(text)
+    var modules = ModuleMap(root, path)
     var count = 0
-    var i = 0
-    # state: 0=code, 1=single ', 2=double ", 3=triple ''', 4=triple """, 5=comment #
-    var st = 0
-    while i < n:
-        var c = Int(ptr[i])
-        if st == 5:
-            if c == 10:
-                st = 0
-            i += 1
+    var last = 0
+    var out = String()
+    for hit in tree.names:
+        if hit.name != old_word or hit.binding >= 0 or hit.binding == ARG_LABEL:
             continue
-        elif st == 1 or st == 2:
-            var q = 39 if st == 1 else 34
-            if c == 92 and i + 1 < n:  # backslash escape
-                i += 2
+        if target.byte_length() > 0:
+            var origin = modules.origin(tree, hit)
+            if origin.byte_length() > 0 and not path_eq(origin, target):
                 continue
-            if c == q or c == 10:
-                st = 0
-            i += 1
-            continue
-        elif st == 3 or st == 4:
-            var q = 39 if st == 3 else 34
-            if c == 92 and i + 1 < n:
-                i += 2
-                continue
-            if c == q and i + 2 < n and Int(ptr[i + 1]) == q and Int(ptr[i + 2]) == q:
-                st = 0
-                i += 3
-                continue
-            i += 1
-            continue
-
-        # In code state (st == 0)
-        if c == 35:  # '#'
-            st = 5
-            i += 1
-            continue
-        if c == 39:  # '\''
-            if i + 2 < n and Int(ptr[i + 1]) == 39 and Int(ptr[i + 2]) == 39:
-                st = 3
-                i += 3
-            else:
-                st = 1
-                i += 1
-            continue
-        if c == 34:  # '"'
-            if i + 2 < n and Int(ptr[i + 1]) == 34 and Int(ptr[i + 2]) == 34:
-                st = 4
-                i += 3
-            else:
-                st = 2
-                i += 1
-            continue
-
-        if c == Int(wptr[0]) and i + m <= n:
-            var left_ok = (i == 0) or (not _ident_byte(Int(ptr[i - 1])))
-            var right_ok = (i + m == n) or (not _ident_byte(Int(ptr[i + m])))
-            if left_ok and right_ok:
-                var eq = True
-                for k in range(1, m):
-                    if ptr[i + k] != wptr[k]:
-                        eq = False
-                        break
-                if eq:
-                    count += 1
-                    if apply:
-                        out += substr(text, last, i)
-                        out += new_word
-                        last = i + m
-                    i += m
-                    continue
-        i += 1
+        count += 1
+        if apply:
+            out += substr(text, last, hit.start)
+            out += new_word
+            last = hit.start + old_word.byte_length()
     if apply:
-        if count > 0:
-            out += substr(text, last, n)
-            return (count, out^)
-        return (0, text)
-    return (count, String())
+        out += substr(text, last, text.byte_length())
+    return (count, out^)
 
 
-def count_rename_in_project(root: String, old_word: String) -> Tuple[Int, Int]:
+def count_rename_in_project(root: String, old_word: String, target: String = "") -> Tuple[Int, Int]:
     """Return (occurrences, files_affected) for a code-only whole-word rename preview."""
     if old_word.byte_length() == 0 or root.byte_length() == 0:
         return (0, 0)
@@ -273,14 +357,14 @@ def count_rename_in_project(root: String, old_word: String) -> Tuple[Int, Int]:
         var text = host.fs_read(path)
         if text.byte_length() == 0:
             continue
-        var r = _rename_text_code_only(text, old_word, old_word, False)
+        var r = _rename_text_code_only(text, old_word, old_word, False, root, path, target)
         if r[0] > 0:
             total += r[0]
             file_cnt += 1
     return (total, file_cnt)
 
 
-def rename_in_project(root: String, old_word: String, new_word: String) -> Int:
+def rename_in_project(root: String, old_word: String, new_word: String, target: String = "") -> Int:
     """Whole-word rename scoped safely to .mojo source files, skipping strings and comments."""
     if old_word.byte_length() == 0 or new_word.byte_length() == 0:
         return 0
@@ -299,7 +383,7 @@ def rename_in_project(root: String, old_word: String, new_word: String) -> Int:
         var text = host.fs_read(path)
         if text.byte_length() == 0:
             continue
-        var r = _rename_text_code_only(text, old_word, new_word, True)
+        var r = _rename_text_code_only(text, old_word, new_word, True, root, path, target)
         if r[0] > 0:
             total += r[0]
             _ = host.fs_write(path, r[1])

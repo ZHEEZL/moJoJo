@@ -1,8 +1,8 @@
 """Parser for Mojo compiler diagnostics (`file:line:col: error: message`)."""
 
 from std.collections import List
-from src.core.paths import path_eq
-from src.core.util import substr, str_find, str_strip, str_ends_with
+from src.core.paths import path_eq, file_name
+from src.core.util import substr, str_find, str_strip, str_ends_with, split_lines, trim_cr
 
 comptime SEV_ERROR = 0
 comptime SEV_WARNING = 1
@@ -152,10 +152,27 @@ def _parse_json_diag(line: String) -> Diag:
     # One compiler JSON diagnostic line:
     # {"diagnostic":{"file":..,"location":{"column":N,"line":N},..},"kind":..,"message":..}
     var path = _json_str(line, "file")
-    var ln = _json_int(line, "line")
-    var col = _json_int(line, "column")
+    # fixIts may precede location and have independent line/column fields.
+    var location = substr(line, max(0, str_find(line, "\"location\"")), line.byte_length())
+    var ln = _json_int(location, "line")
+    var col = _json_int(location, "column")
     var kind = _json_str(line, "kind")
     var msg = _json_str(line, "message")
+    # For invalid calls the caret points at '(' and the range spans the callee.
+    if msg.startswith("invalid call to '"):
+        var ranges = str_find(location, "\"ranges\":[{")
+        if ranges >= 0:
+            var span = substr(location, ranges, location.byte_length())
+            var start = _json_int(span, "start")
+            if start >= 0 and _json_int(span, "end") == col:
+                col = start
+                var name_end = str_find(msg, "':")
+                if name_end > 17:
+                    col = max(start, _json_int(span, "end") - (name_end - 17))
+    # JSON columns are zero-based byte offsets. Editor positions are one-based.
+    col += 1
+    if str_find(msg, " value has no attribute '") >= 0:
+        col += 1  # Mojo reports the dot before the missing member.
     var sev = SEV_ERROR
     if kind == "warning":
         sev = SEV_WARNING
@@ -259,3 +276,100 @@ def find_for_path(diags: List[Diag], path: String) -> List[Diag]:
         if path_eq(diags[k].path, path):
             out.append(diags[k])
     return out^
+
+
+def diagnostic_label(msg: String, russian: Bool) -> String:
+    if not russian:
+        return msg
+    var missing = "missing required argument: "
+    var k = str_find(msg, missing)
+    if k >= 0:
+        var arg = substr(msg, k + missing.byte_length(), msg.byte_length())
+        if msg.startswith("invalid call to '"):
+            return "В вызове " + substr(msg, 16, k - 2) + " не указан обязательный аргумент " + arg
+        return "Не указан обязательный аргумент " + arg
+    var attribute = " value has no attribute "
+    var attr = str_find(msg, attribute)
+    if attr > 0:
+        return "У типа " + substr(msg, 0, attr) + " нет атрибута " + substr(msg, attr + attribute.byte_length(), msg.byte_length())
+    if msg.startswith("cannot implicitly convert "):
+        return "Нельзя неявно преобразовать " + substr(msg, 26, msg.byte_length()).replace(" value to ", " в ")
+    if msg.startswith("invalid call to '") and str_find(msg, "cannot be converted from") >= 0:
+        var detail = substr(msg, 16, msg.byte_length())
+        detail = detail.replace("value passed to ", "аргумент ")
+        detail = detail.replace(" cannot be converted from ", " нельзя преобразовать из ")
+        detail = detail.replace(" to ", " в ")
+        detail = detail.replace(", it depends on an unresolved parameter ", ". Не определён параметр ")
+        return "Вызов " + detail
+    if msg.startswith("use of unknown declaration "):
+        return "Неизвестное имя " + substr(msg, 27, msg.byte_length())
+    if msg.startswith("unable to locate module "):
+        return "Не найден модуль " + substr(msg, 24, msg.byte_length())
+    if msg.startswith("Unresolved import: "):
+        return "Не удалось найти модуль " + substr(msg, 19, msg.byte_length())
+    if msg == "expected expression":
+        return "Ожидается выражение"
+    if msg == "expected an indented block":
+        return "Добавьте блок кода с отступом"
+    if msg == "expected identifier":
+        return "Ожидается имя"
+    if msg == "'fn' has been removed; use 'def' instead":
+        return "Ключевое слово 'fn' удалено; используйте 'def'"
+    if msg == "'raise' requires a surrounding 'try' block or the enclosing function to declare 'raises'":
+        return "'raise' требует блок 'try' или объявление 'raises' у функции"
+    if msg == "expression must be mutable in assignment":
+        return "Выражение слева от '=' должно быть изменяемым (mut / var)"
+    if msg == "expected ':' in function definition":
+        return "Ожидается ':' в объявлении функции"
+    if msg == "failed to parse the provided Mojo source module":
+        return "Не удалось разобрать исходный код Mojo"
+    if msg.startswith("invalid call to '"):
+        return "Неверный вызов " + substr(msg, 16, msg.byte_length())
+    if msg.startswith("expected "):
+        return "Ожидается " + substr(msg, 9, msg.byte_length())
+    if msg == "function declared here":
+        return "Здесь объявлена функция"
+    return msg
+
+
+def format_output(
+    output: String, cwd: String, russian: Bool, mut links: List[Diag], mut rows: List[Int]
+) -> List[String]:
+    """Format compiler records without changing the saved log or program output."""
+    var lines = split_lines(output)
+    var result = List[String]()
+    var had_error = False
+    for raw in lines:
+        var line = trim_cr(raw)
+        if line.startswith('{"diagnostic":{') and str_find(line, '"kind":') >= 0 and str_find(line, '"message":') >= 0:
+            var d = _parse_json_diag(line)
+            if d.message.byte_length() > 0 and d.path.byte_length() > 0 and d.line > 0:
+                var loc = max(0, str_find(line, '"location"'))
+                var source = str_strip(_json_str(substr(line, loc, line.byte_length()), "text"))
+                if d.severity == SEV_NOTE and str_find(source, "synthetic signature") >= 0:
+                    continue
+                var label = "Примечание" if russian else "Note"
+                if d.severity == SEV_ERROR:
+                    label = "Ошибка" if russian else "Error"
+                    had_error = True
+                elif d.severity == SEV_WARNING:
+                    label = "Предупреждение" if russian else "Warning"
+                d.path = _norm_path(d.path, cwd)
+                rows.append(len(result))
+                links.append(d.copy())
+                result.append(label + "  " + file_name(d.path) + ":" + String(d.line) + ":" + String(d.col))
+                var details = split_lines(diagnostic_label(d.message, russian))
+                for detail in details:
+                    result.append("  " + detail)
+                if source.byte_length() > 0:
+                    result.append("    " + source)
+                continue
+        if line.startswith('{"kind":"error","message":'):
+            var msg = _json_str(line, "message")
+            if had_error and msg == "failed to parse the provided Mojo source module":
+                continue
+            if msg.byte_length() > 0:
+                result.append(("Ошибка · " if russian else "Error · ") + diagnostic_label(msg, russian))
+                continue
+        result.append(line)
+    return result^

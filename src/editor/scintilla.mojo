@@ -10,6 +10,7 @@ comptime SCI_GETCURRENTPOS = 2008
 comptime SCI_REDO = 2011
 comptime SCI_SELECTALL = 2013
 comptime SCI_SETSAVEPOINT = 2014
+comptime SCI_SETUNDOSAVEPOINT = 2791
 comptime SCI_GOTOPOS = 2025
 comptime SCI_SETTABWIDTH = 2036
 comptime SCI_SETCODEPAGE = 2037
@@ -38,6 +39,8 @@ comptime SCI_SETMARGINLEFT = 2155
 comptime SCI_SETMARGINRIGHT = 2157
 comptime SCI_SETMARGINTYPEN = 2240
 comptime SCI_SETMARGINWIDTHN = 2242
+comptime SCI_SETMARGINCURSORN = 2248
+comptime SC_CURSORARROW = 2
 comptime SCI_SETWRAPMODE = 2268
 comptime SCI_GETFIRSTVISIBLELINE = 2152
 comptime SCI_SETFIRSTVISIBLELINE = 2613
@@ -61,8 +64,17 @@ comptime SCI_FOLDALL = 2662
 comptime SC_FOLDACTION_CONTRACT = 0
 comptime SC_FOLDACTION_EXPAND = 1
 comptime SCI_GETFOLDLEVEL = 2223
+comptime SCI_FOLDLINE = 2237
+comptime SCI_CONTRACTEDFOLDNEXT = 2618
+comptime SCI_GETXOFFSET = 2398
 comptime SCI_SETMARGINMASKN = 2244
 comptime SCI_SETMARGINSENSITIVEN = 2246
+comptime SCI_SETVIEWWS = 2021
+comptime SCI_SETWHITESPACEFORE = 2084
+comptime SCWS_INVISIBLE = 0
+comptime SCWS_VISIBLEALWAYS = 1
+comptime SC_WRAP_NONE = 0
+comptime SC_WRAP_WORD = 1
 comptime SCI_SETMARGINBACKN = 2250
 comptime SCI_SETMARGINS = 2252
 comptime SCI_SETFOLDMARGINCOLOUR = 2290
@@ -73,6 +85,7 @@ comptime SCI_MARKERSETBACK = 2042
 comptime SCI_MARKERADD = 2043
 comptime SCI_MARKERDELETE = 2044
 comptime SCI_MARKERDELETEALL = 2045
+comptime SCI_MARKERLINEFROMHANDLE = 2017
 comptime SCI_MARKERGET = 2046
 comptime SCI_EOLANNOTATIONSETVISIBLE = 2745
 comptime EOLANNOTATION_STANDARD = 1
@@ -84,9 +97,30 @@ comptime MARK_BOOKMARK = 2
 comptime MARK_GIT_ADD = 3
 comptime MARK_GIT_MOD = 4
 comptime MARK_GIT_DEL = 5
+comptime MARK_TEST_FAIL = 6
+comptime MARK_TEST_SKIP = 7
+comptime MARK_BREAK = 8
+comptime MARK_PAUSED = 9
+comptime MARK_INSTRUCTION = 10
+comptime MARK_MUTED = 11
+comptime MARK_LOG = 12
+comptime MARK_RULE = 13
+comptime SC_MARK_CIRCLEPLUS = 18
+comptime SC_MARK_ROUNDRECT = 1
+comptime SC_MARK_CIRCLE = 0
+comptime SC_MARK_BACKGROUND = 22
 comptime SCI_GETSELECTIONS = 2570
 comptime SCI_ADDSELECTION = 2573
+comptime SCI_SELECTIONISRECTANGLE = 2372
 comptime SCI_SETMAINSELECTION = 2574
+comptime SCI_SCROLLCARET = 2169
+comptime SCI_POSITIONAFTER = 2418
+comptime SCI_GETCOLUMN = 2129
+comptime SCI_SETVIRTUALSPACEOPTIONS = 2596
+comptime SCI_GETVIRTUALSPACEOPTIONS = 2597
+comptime SCI_SETSELECTIONNCARETVIRTUALSPACE = 2580
+comptime SCI_SETSELECTIONNANCHORVIRTUALSPACE = 2582
+comptime SCI_GETSELECTIONNCARETVIRTUALSPACE = 2581
 comptime SCI_GETMAINSELECTION = 2575
 comptime SCI_GETSELECTIONNCARET = 2577
 comptime SCI_GETSELECTIONNANCHOR = 2579
@@ -137,6 +171,8 @@ comptime INDIC_STRAIGHTBOX = 8
 comptime INDIC_ERROR = 0
 comptime INDIC_WARNING = 1
 comptime INDIC_HIGHLIGHT = 2
+comptime INDIC_FIND = 3
+comptime INDIC_FIND_SCOPE = 4
 
 comptime SC_MARGIN_SYMBOL = 0
 comptime SC_MARGIN_COLOUR = 6
@@ -202,8 +238,11 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_SETMARGINLEFT, 0, Int(Float32(10) * scale))
     host.sci_send(SCI_SETMARGINRIGHT, 0, Int(Float32(10) * scale))
 
-    # Enable 5 margins: 0=line nums, 1=run/bookmark, 2=folds, 3=git diff bar, 4=1px divider
+    # Scintilla defaults to a reversed arrow in the gutter. Leave text and
+    # selection cursor handling to the editor and use the system arrow here.
     host.sci_send(SCI_SETMARGINS, 5, 0)
+    for margin in range(5):
+        host.sci_send(SCI_SETMARGINCURSORN, margin, SC_CURSORARROW)
 
     # Margin 0: line numbers (matches editor bg seamlessly like PyCharm New UI)
     host.sci_send(SCI_SETMARGINTYPEN, 0, 1)  # SC_MARGIN_NUMBER
@@ -211,13 +250,19 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
 
     # Margin 1: PyCharm-style clickable green Run gutter arrow & gold Bookmark marker
     host.sci_send(SCI_SETMARGINTYPEN, 1, SC_MARGIN_SYMBOL)
-    host.sci_send(SCI_SETMARGINMASKN, 1, (1 << MARK_RUN) | (1 << MARK_BOOKMARK))
+    host.sci_send(SCI_SETMARGINMASKN, 1, (1 << MARK_RUN) | (1 << MARK_BOOKMARK) | (1 << MARK_TEST_FAIL) | (1 << MARK_TEST_SKIP) | (1 << MARK_INSTRUCTION))
     host.sci_send(SCI_SETMARGINWIDTHN, 1, Int(Float32(16) * scale))
     host.sci_send(SCI_SETMARGINSENSITIVEN, 1, 1)
     host.sci_send(SCI_SETMARGINBACKN, 1, _ref(th.gutter_bg))
     host.sci_send(SCI_MARKERDEFINE, MARK_RUN, SC_MARK_SHORTARROW)
     host.sci_send(SCI_MARKERSETFORE, MARK_RUN, _ref(th.run_green))
     host.sci_send(SCI_MARKERSETBACK, MARK_RUN, _ref(th.run_green))
+    host.sci_send(SCI_MARKERDEFINE, MARK_TEST_FAIL, SC_MARK_SHORTARROW)
+    host.sci_send(SCI_MARKERSETFORE, MARK_TEST_FAIL, _ref(th.error))
+    host.sci_send(SCI_MARKERSETBACK, MARK_TEST_FAIL, _ref(th.error))
+    host.sci_send(SCI_MARKERDEFINE, MARK_TEST_SKIP, SC_MARK_SHORTARROW)
+    host.sci_send(SCI_MARKERSETFORE, MARK_TEST_SKIP, _ref(th.text_dim))
+    host.sci_send(SCI_MARKERSETBACK, MARK_TEST_SKIP, _ref(th.text_dim))
     host.sci_send(SCI_MARKERDEFINE, MARK_BOOKMARK, SC_MARK_BOOKMARK)
     host.sci_send(SCI_MARKERSETFORE, MARK_BOOKMARK, _ref(th.warning))
     host.sci_send(SCI_MARKERSETBACK, MARK_BOOKMARK, _ref(th.warning))
@@ -242,7 +287,7 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_SETMARGINTYPEN, 3, SC_MARGIN_SYMBOL)
     host.sci_send(SCI_SETMARGINMASKN, 3, (1 << MARK_GIT_ADD) | (1 << MARK_GIT_MOD) | (1 << MARK_GIT_DEL))
     host.sci_send(SCI_SETMARGINWIDTHN, 3, Int(Float32(4) * scale))
-    host.sci_send(SCI_SETMARGINSENSITIVEN, 3, 0)
+    host.sci_send(SCI_SETMARGINSENSITIVEN, 3, 1)
     host.sci_send(SCI_SETMARGINBACKN, 3, _ref(th.gutter_bg))
     host.sci_send(SCI_MARKERDEFINE, MARK_GIT_ADD, SC_MARK_BAR)
     host.sci_send(SCI_MARKERSETFORE, MARK_GIT_ADD, _ref(th.success))
@@ -254,12 +299,28 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_MARKERSETFORE, MARK_GIT_DEL, _ref(th.error))
     host.sci_send(SCI_MARKERSETBACK, MARK_GIT_DEL, _ref(th.error))
 
-    # Margin 4: PyCharm-style crisp 1px vertical hairline separating gutter from code
-    host.sci_send(SCI_SETMARGINTYPEN, 4, SC_MARGIN_COLOUR)
-    host.sci_send(SCI_SETMARGINMASKN, 4, 0)
-    host.sci_send(SCI_SETMARGINWIDTHN, 4, 1)
-    host.sci_send(SCI_SETMARGINSENSITIVEN, 4, 0)
-    host.sci_send(SCI_SETMARGINBACKN, 4, _ref(th.border_soft))
+    # Keep breakpoint clicks separate from run actions and fold toggles.
+    host.sci_send(SCI_SETMARGINTYPEN, 4, SC_MARGIN_SYMBOL)
+    host.sci_send(SCI_SETMARGINMASKN, 4, (1 << MARK_BREAK) | (1 << MARK_MUTED) | (1 << MARK_LOG) | (1 << MARK_RULE))
+    host.sci_send(SCI_SETMARGINWIDTHN, 4, Int(Float32(14) * scale))
+    host.sci_send(SCI_SETMARGINSENSITIVEN, 4, 1)
+    host.sci_send(SCI_MARKERDEFINE, MARK_BREAK, SC_MARK_CIRCLE)
+    host.sci_send(SCI_MARKERSETFORE, MARK_BREAK, _ref(th.stop_red))
+    host.sci_send(SCI_MARKERSETBACK, MARK_BREAK, _ref(th.stop_red))
+    host.sci_send(SCI_MARKERDEFINE, MARK_MUTED, SC_MARK_CIRCLE)
+    host.sci_send(SCI_MARKERSETFORE, MARK_MUTED, _ref(th.text_dim))
+    host.sci_send(SCI_MARKERSETBACK, MARK_MUTED, _ref(th.gutter_bg))
+    host.sci_send(SCI_MARKERDEFINE, MARK_LOG, SC_MARK_ROUNDRECT)
+    host.sci_send(SCI_MARKERSETFORE, MARK_LOG, _ref(th.accent))
+    host.sci_send(SCI_MARKERSETBACK, MARK_LOG, _ref(th.accent))
+    host.sci_send(SCI_MARKERDEFINE, MARK_RULE, SC_MARK_CIRCLEPLUS)
+    host.sci_send(SCI_MARKERSETFORE, MARK_RULE, _ref(th.gutter_bg))
+    host.sci_send(SCI_MARKERSETBACK, MARK_RULE, _ref(th.stop_red))
+    host.sci_send(SCI_MARKERDEFINE, MARK_INSTRUCTION, SC_MARK_SHORTARROW)
+    host.sci_send(SCI_MARKERSETFORE, MARK_INSTRUCTION, _ref(th.accent))
+    host.sci_send(SCI_MARKERSETBACK, MARK_INSTRUCTION, _ref(th.accent))
+    host.sci_send(SCI_MARKERDEFINE, MARK_PAUSED, SC_MARK_BACKGROUND)
+    host.sci_send(SCI_MARKERSETBACK, MARK_PAUSED, _ref(th.accent_tint))
 
     host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDER, SC_MARK_CHARACTER + 62)       # '>'
     host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPEN, SC_MARK_CHARACTER + 118)  # 'v'
@@ -540,6 +601,35 @@ def configure_diagnostics(th: Theme) -> None:
     host.sci_send(SCI_INDICSETALPHA, INDIC_HIGHLIGHT, 42)
     host.sci_send(SCI_INDICSETOUTLINEALPHA, INDIC_HIGHLIGHT, 105)
     host.sci_send(SCI_INDICSETUNDER, INDIC_HIGHLIGHT, 1)
+    host.sci_send(SCI_INDICSETSTYLE, INDIC_FIND, INDIC_STRAIGHTBOX)
+    host.sci_send(SCI_INDICSETFORE, INDIC_FIND, _ref(th.warning))
+    host.sci_send(SCI_INDICSETALPHA, INDIC_FIND, 65)
+    host.sci_send(SCI_INDICSETOUTLINEALPHA, INDIC_FIND, 130)
+    host.sci_send(SCI_INDICSETUNDER, INDIC_FIND, 1)
+    host.sci_send(SCI_INDICSETSTYLE, INDIC_FIND_SCOPE, INDIC_STRAIGHTBOX)
+    host.sci_send(SCI_INDICSETFORE, INDIC_FIND_SCOPE, _ref(th.accent))
+    host.sci_send(SCI_INDICSETALPHA, INDIC_FIND_SCOPE, 28)
+    host.sci_send(SCI_INDICSETOUTLINEALPHA, INDIC_FIND_SCOPE, 70)
+    host.sci_send(SCI_INDICSETUNDER, INDIC_FIND_SCOPE, 1)
+
+
+def clear_find_marks():
+    host.sci_send(SCI_SETINDICATORCURRENT, INDIC_FIND, 0)
+    host.sci_send(SCI_INDICATORCLEARRANGE, 0, text_length())
+    host.sci_send(SCI_SETINDICATORCURRENT, INDIC_FIND_SCOPE, 0)
+    host.sci_send(SCI_INDICATORCLEARRANGE, 0, text_length())
+
+
+def mark_find_scope(start: Int, end: Int):
+    if end > start:
+        host.sci_send(SCI_SETINDICATORCURRENT, INDIC_FIND_SCOPE, 0)
+        host.sci_send(SCI_INDICATORFILLRANGE, start, end - start)
+
+
+def mark_find(start: Int, end: Int):
+    if end > start:
+        host.sci_send(SCI_SETINDICATORCURRENT, INDIC_FIND, 0)
+        host.sci_send(SCI_INDICATORFILLRANGE, start, end - start)
 
 
 def clear_highlights(length: Int) -> None:
@@ -575,11 +665,13 @@ def mark_diagnostic(start: Int, length: Int, severity: Int) -> None:
 
 def clear_run_markers() -> None:
     _ = host.sci_send(SCI_MARKERDELETEALL, MARK_RUN, 0)
+    _ = host.sci_send(SCI_MARKERDELETEALL, MARK_TEST_FAIL, 0)
+    _ = host.sci_send(SCI_MARKERDELETEALL, MARK_TEST_SKIP, 0)
 
 
-def add_run_marker(line0: Int) -> None:
+def add_run_marker(line0: Int, marker: Int = MARK_RUN) -> None:
     if line0 >= 0:
-        _ = host.sci_send(SCI_MARKERADD, line0, MARK_RUN)
+        _ = host.sci_send(SCI_MARKERADD, line0, marker)
 
 
 def clear_eol_annots() -> None:
@@ -624,7 +716,7 @@ def add_bookmark_marker(line0: Int) -> None:
 def has_run_marker(line0: Int) -> Bool:
     if line0 < 0:
         return False
-    return (Int(host.sci_send(SCI_MARKERGET, line0, 0)) & (1 << MARK_RUN)) != 0
+    return (Int(host.sci_send(SCI_MARKERGET, line0, 0)) & ((1 << MARK_RUN) | (1 << MARK_TEST_FAIL) | (1 << MARK_TEST_SKIP))) != 0
 
 
 def get_selections() -> Int:
@@ -650,3 +742,24 @@ def get_sel_n_start(idx: Int) -> Int:
 
 def get_sel_n_end(idx: Int) -> Int:
     return Int(host.sci_send(SCI_GETSELECTIONNEND, idx, 0))
+
+
+def set_soft_wrap(enabled: Bool) -> None:
+    _ = host.sci_send(SCI_SETWRAPMODE, SC_WRAP_WORD if enabled else SC_WRAP_NONE, 0)
+
+
+def set_view_whitespace(enabled: Bool, fg: UInt32) -> None:
+    _ = host.sci_send(SCI_SETWHITESPACEFORE, 1, _ref(fg))
+    _ = host.sci_send(SCI_SETVIEWWS, SCWS_VISIBLEALWAYS if enabled else SCWS_INVISIBLE, 0)
+
+
+def set_indent_guides(enabled: Bool) -> None:
+    _ = host.sci_send(SCI_SETINDENTATIONGUIDES, SC_IV_LOOKBOTH if enabled else 0, 0)
+
+
+def set_tab_width(width: Int) -> None:
+    _ = host.sci_send(SCI_SETTABWIDTH, 2 if width == 2 else 4, 0)
+
+
+def set_read_only(ro: Bool) -> None:
+    _ = host.sci_send(SCI_SETREADONLY, 1 if ro else 0, 0)

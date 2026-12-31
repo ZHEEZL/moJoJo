@@ -7,10 +7,12 @@
 - Native file rename & safe recursive directory delete
 """
 
-from std.collections import List
+from std.collections import Dict, List
+from src.language.index import UsageIndex, index_project_with_usages
+from src.workspace.search import find_usages
 from src.platform import host
 from src.core.paths import join
-from src.core.util import str_find, str_strip
+from src.core.util import str_find, str_strip, strip_ansi
 from src.editor.lexer import lex_for_file, ST_KEYWORD, ST_COMMENT, ST_STRING, ST_TYPE, ST_FUNC, ST_DECORATOR
 from src.editor.git_gutter import (
     GUTTER_ADD,
@@ -29,6 +31,10 @@ from src.language.intentions import (
     INT_ADD_DOCSTRING,
     INT_OPTIMIZE_IMPORTS,
     INT_WRAP_TRY,
+    INT_QUICK_REPLACE_LINE,
+    INT_MOJO_INVERT_IF,
+    INT_MOJO_ADD_TYPE,
+    INT_MOJO_ADD_RETURN_NONE,
     INT_C_AUTO_INCLUDE,
     INT_C_ADD_PRAGMA_ONCE,
     INT_C_ADD_HEADER_GUARD,
@@ -44,6 +50,7 @@ from src.language.intentions import (
     INT_C_SPLIT_DECL,
     INT_C_GEN_BODY,
     INT_C_OPTIMIZE_INCLUDES,
+    is_quickfix_intention,
     collect_intentions,
     insert_import_line,
     optimize_imports,
@@ -51,6 +58,10 @@ from src.language.intentions import (
     toggle_def_fn_line,
     add_docstring_below,
     wrap_line_try_except,
+    apply_replace_line_payload,
+    invert_mojo_if_line,
+    add_mojo_var_type_line,
+    add_mojo_return_none_line,
     insert_c_include,
     add_c_pragma_once,
     add_c_header_guard,
@@ -208,6 +219,33 @@ def main() raises:
     var proj_todos = scan_project_todos(repo)
     assert_true(len(proj_todos) >= 1 and proj_todos[0].tag == "TODO", "scan_project_todos found workspace TODO")
 
+    # Regression: no false positives on prose/headings/triple-quoted docstrings; support block comments & bare leading TODO
+    var tricky_src = (
+        "\"\"\"\n"
+        "# TODO: inside triple-quoted docstring must be ignored\n"
+        "\"\"\"\n"
+        "# 0 = All, 1 = Current file, 2 = FIXME/BUG\n"
+        "# PyCharm 2025 ExpUI TODO toolwindow icon\n"
+        "# 3. TODO / FIXME / BUG / HACK scanner\n"
+        "# TODO / FIXME list heading\n"
+        "# TODO bare leading comment works\n"
+        "# TODO(alice): owner marker works\n"
+        "/*\n"
+        " * FIXME: block comment works\n"
+        " */\n"
+        "int x = 1'000'000; // HACK: digit separator does not swallow comment\n"
+    )
+    var tricky_tds = scan_todos_in_text("tricky.cpp", tricky_src)
+    assert_true(len(tricky_tds) == 4, "tricky TODO scan found exactly 4 real markers with zero false positives")
+    assert_true(tricky_tds[0].tag == "TODO" and tricky_tds[0].line == 8, "bare leading TODO matched on line 8")
+    assert_true(tricky_tds[1].tag == "TODO" and tricky_tds[1].line == 9, "TODO(alice): matched on line 9")
+    assert_true(tricky_tds[2].tag == "FIXME" and tricky_tds[2].line == 11, "/* FIXME: ... */ matched on line 11")
+    assert_true(tricky_tds[3].tag == "HACK" and tricky_tds[3].line == 13, "HACK after C++14 digit separator matched on line 13")
+
+    # Regression: strip_ansi clears buffer on CSI 2J / 3J and trims ConPTY startup blank lines
+    var conpty_raw = "   \r\n\r\n\x1b[2J\x1b[H\r\n\r\nWindows PowerShell\r\nPS> "
+    assert_true(strip_ansi(conpty_raw) == "Windows PowerShell\nPS> ", "strip_ansi cleans CSI 2J and ConPTY leading blank lines")
+
     # ------------------------------------------------------------------
     # 4. PyCharm Context Actions (Alt+Enter) & Optimize Imports (Ctrl+Alt+O)
     # ------------------------------------------------------------------
@@ -254,6 +292,83 @@ def main() raises:
     assert_true(str_find(with_doc, "def run():\n    \"\"\"TODO: describe.\"\"\"") >= 0, "add_docstring_below inserted indented docstring stub")
     var wrapped = wrap_line_try_except(sample_mojo, 9)
     assert_true(str_find(wrapped, "    try:\n        var xs = List[Int]()\n    except e:") >= 0, "wrap_line_try_except wrapped statement cleanly")
+
+    # 4b. Synthesized Mojo Quick Fixes (type mismatch, missing raises, mutability, missing ':') + Mojo intentions
+    var qf_src = (
+        "def bench_loop(iters: String = 1_000_000):\n"
+        "    var acc = 0\n"
+        "    if acc == 0:\n"
+        "        raise Error(\"boom\")\n"
+        "    iters = 5\n"
+        "def baz()\n"
+        "    pass\n"
+    )
+    var qf_diags = List[Diag]()
+    qf_diags.append(Diag("bench.mojo", 1, 32, 0, "cannot implicitly convert 'IntLiteral[1000000]' value to 'String'", "", 0, 0, 0, 0))
+    qf_diags.append(Diag("bench.mojo", 4, 9, 0, "'raise' requires a surrounding 'try' block or the enclosing function to declare 'raises'", "", 0, 0, 0, 0))
+    qf_diags.append(Diag("bench.mojo", 5, 5, 0, "expression must be mutable in assignment", "", 0, 0, 0, 0))
+    qf_diags.append(Diag("bench.mojo", 6, 10, 0, "expected ':' in function definition", "", 0, 0, 0, 0))
+
+    var tm_acts = collect_intentions(qf_src, "bench.mojo", 31, 1, qf_diags)
+    var saw_chg_type = False
+    var saw_wrap_ctor = False
+    var saw_bad_def_to_fn = False
+    for k in range(len(tm_acts)):
+        if tm_acts[k].kind == INT_QUICK_REPLACE_LINE and tm_acts[k].title == "Change type 'String' to 'Int'":
+            assert_true(is_quickfix_intention(tm_acts[k]), "type-change quick fix flagged as quickfix")
+            var applied = apply_replace_line_payload(qf_src, tm_acts[k].payload)
+            assert_true(str_find(applied, "def bench_loop(iters: Int = 1_000_000):") >= 0, "Change type quick fix replaced String with Int")
+            saw_chg_type = True
+        if tm_acts[k].kind == INT_QUICK_REPLACE_LINE and tm_acts[k].title == "Convert value with 'String(...)'":
+            assert_true(is_quickfix_intention(tm_acts[k]), "ctor-wrap quick fix flagged as quickfix")
+            var applied2 = apply_replace_line_payload(qf_src, tm_acts[k].payload)
+            assert_true(str_find(applied2, "def bench_loop(iters: String = String(1_000_000)):") >= 0, "Convert value quick fix wrapped literal in String(...)")
+            saw_wrap_ctor = True
+        if tm_acts[k].kind == INT_TOGGLE_DEF_FN:
+            saw_bad_def_to_fn = True
+    assert_true(saw_chg_type and saw_wrap_ctor, "type mismatch synthesized both Change type and Convert value quick fixes")
+    assert_true(not saw_bad_def_to_fn, "Mojo 1.4 def line does not suggest removed 'fn' syntax")
+
+    # Missing `raises` on line 4
+    var r_acts = collect_intentions(qf_src, "bench.mojo", str_find(qf_src, "raise"), 4, qf_diags)
+    var saw_raises_qf = False
+    for k in range(len(r_acts)):
+        if r_acts[k].kind == INT_QUICK_REPLACE_LINE and str_find(r_acts[k].title, "Add 'raises'") >= 0:
+            var r_applied = apply_replace_line_payload(qf_src, r_acts[k].payload)
+            assert_true(str_find(r_applied, "def bench_loop(iters: String = 1_000_000) raises:") >= 0, "Add raises quick fix updated enclosing def header")
+            saw_raises_qf = True
+    assert_true(saw_raises_qf, "unhandled raise synthesized Add 'raises' quick fix")
+
+    # Mutability error on line 5 (`iters = 5`)
+    var m_acts = collect_intentions(qf_src, "bench.mojo", str_find(qf_src, "iters = 5"), 5, qf_diags)
+    var saw_mut_qf = False
+    for k in range(len(m_acts)):
+        if m_acts[k].kind == INT_QUICK_REPLACE_LINE and str_find(m_acts[k].title, "mutable (mut)") >= 0:
+            var m_applied = apply_replace_line_payload(qf_src, m_acts[k].payload)
+            assert_true(str_find(m_applied, "def bench_loop(mut iters: String = 1_000_000):") >= 0, "mut quick fix added mut to enclosing parameter")
+            saw_mut_qf = True
+    assert_true(saw_mut_qf, "mutability error synthesized mut parameter quick fix")
+
+    # Missing ':' on line 6 (`def baz()`)
+    var col_acts = collect_intentions(qf_src, "bench.mojo", str_find(qf_src, "def baz()"), 6, qf_diags)
+    var saw_colon_qf = False
+    for k in range(len(col_acts)):
+        if col_acts[k].kind == INT_QUICK_REPLACE_LINE and col_acts[k].title == "Add missing ':'":
+            var c_applied = apply_replace_line_payload(qf_src, col_acts[k].payload)
+            assert_true(str_find(c_applied, "def baz():") >= 0, "Add missing ':' quick fix appended colon")
+            saw_colon_qf = True
+    assert_true(saw_colon_qf, "missing colon error synthesized Add missing ':' quick fix")
+
+    # Mojo intentions: explicit type on `var acc = 0`, invert `if acc == 0:`, add `-> None`
+    var v_acts = collect_intentions(qf_src, "bench.mojo", str_find(qf_src, "var acc"), 2, List[Diag]())
+    var saw_var_ty = False
+    for k in range(len(v_acts)):
+        if v_acts[k].kind == INT_MOJO_ADD_TYPE and v_acts[k].payload == "Int":
+            saw_var_ty = True
+    assert_true(saw_var_ty, "var acc = 0 offered explicit Int type intention")
+    assert_true(str_find(add_mojo_var_type_line(qf_src, 2, "Int"), "    var acc: Int = 0") >= 0, "add_mojo_var_type_line added ': Int'")
+    assert_true(str_find(invert_mojo_if_line(qf_src, 3), "    if acc != 0:") >= 0, "invert_mojo_if_line flipped == to !=")
+    assert_true(str_find(add_mojo_return_none_line(qf_src, 1), "def bench_loop(iters: String = 1_000_000) -> None:") >= 0, "add_mojo_return_none_line added '-> None'")
 
     # ------------------------------------------------------------------
     # 5. Search Everywhere scope tabs
@@ -449,10 +564,26 @@ def main() raises:
     var sub_a = join(proj_a, "src")
     assert_true(host.fs_mkdirs(sub_a) and host.fs_mkdirs(proj_b), "created temp projects A and B")
     var fa1 = join(sub_a, "alpha.mojo")
-    var fa2 = join(proj_a, "README.md")
+    var fa2 = join(proj_a, "beta.mojo")
     var fb1 = join(proj_b, "beta.cpp")
-    _ = host.fs_write(fa1, "def main():\n    pass\n")
-    _ = host.fs_write(fa2, "# Alpha\n")
+    _ = host.fs_write(fa2, "struct Point:\n    pass\n# Point()\n")
+    _ = host.fs_write(fa1, "from beta import Point\r\ndef main():\r\n    print(Point(), \"Point\") # Point()\r\n")
+    var usage = UsageIndex()
+    _ = index_project_with_usages(proj_a, usage)
+    assert_true(usage.count("Point") == 2 and usage.count("main") == 0, "Code Vision includes imports and calls, excludes declarations, comments and strings")
+    var found = find_usages(proj_a, "Point")
+    assert_true(len(found) == 2 and found[1].line == 3 and found[1].col == 11, "Find Usages matches Code Vision with CRLF")
+    var buffers = Dict[String, String]()
+    buffers[fa1.lower()] = "def main():\n    Pointed()\n    Point(Point())\n    # Point\n"
+    _ = usage.update(fa1, buffers.get(fa1.lower(), ""))
+    var unsaved = find_usages(proj_a, "Point", buffers)
+    assert_true(len(unsaved) == 2 and unsaved[0].line == 3 and unsaved[1].col == 11, "Find Usages overlays unsaved text, including two calls on the same line")
+    buffers[fa1.lower()] = "from beta import Point\n" + "def f(Point: Int):\n    print(Point)\n" + "def g():\n    var Point = Point()\n    print(Point)\n"
+    _ = usage.update(fa1, buffers.get(fa1.lower(), ""))
+    var filtered = find_usages(proj_a, "Point", buffers)
+    assert_true(usage.count("Point") == 2 and len(filtered) == 2 and filtered[1].line == 5 and filtered[1].col == 17, "project usages exclude shadowed names but include the constructor in the initializer")
+    _ = usage.update(fa1, "var Point = 2\nprint(\"Point\")")
+    assert_true(usage.count("Point") == 0, "Updating a file removes its old references")
     _ = host.fs_write(fb1, "int main() { return 0; }\n")
 
     var ta = List[String]()
@@ -471,7 +602,9 @@ def main() raises:
     exp_a.append(sub_a)
     var bms_a = List[String]()
     bms_a.append(fa1 + "|2|pass")
-    save_project_workspace(ProjectWorkspace(proj_a, ta^, tla^, tca^, tsa^, 1, exp_a^, bms_a^))
+    var views_a = List[String]()
+    views_a.append("active|" + fa2 + "|1|0|-")
+    save_project_workspace(ProjectWorkspace(proj_a, ta^, tla^, tca^, tsa^, 1, exp_a^, bms_a^, views_a^))
 
     var tb = List[String]()
     tb.append(fb1)
@@ -481,10 +614,12 @@ def main() raises:
     tcb.append(4)
     var tsb = List[Int]()
     tsb.append(1)
-    save_project_workspace(ProjectWorkspace(proj_b, tb^, tlb^, tcb^, tsb^, 0, List[String](), List[String]()))
+    save_project_workspace(ProjectWorkspace(proj_b, tb^, tlb^, tcb^, tsb^, 0, List[String](), List[String](), List[String]()))
 
     var loaded_a = load_project_workspace(proj_a)
     var loaded_b = load_project_workspace(proj_b)
+    assert_true(len(loaded_a.editor_state) == 1 and loaded_a.editor_state[0] == "active|" + fa2 + "|1|0|-", "Project A restored editor metadata")
+    assert_true(len(loaded_b.editor_state) == 0, "Project B did not inherit Project A's view")
     assert_true(len(loaded_a.tabs) == 2 and loaded_a.active == 1, "Project A restored its 2 tabs and active index")
     assert_true(loaded_a.tabs[0] == fa1 and loaded_a.tab_lines[0] == 12 and loaded_a.tab_cols[0] == 5 and loaded_a.tab_scrolls[0] == 4, "Project A restored exact tab caret and scroll")
     assert_true(len(loaded_a.expanded) == 1 and loaded_a.expanded[0] == sub_a, "Project A restored expanded folders")

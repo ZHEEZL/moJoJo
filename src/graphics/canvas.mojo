@@ -15,6 +15,7 @@ comptime BOTTOM = 64
 
 comptime FONT_UI = 0
 comptime FONT_MONO = 1
+comptime FONT_PREVIEW = 2
 
 
 struct Canvas:
@@ -186,8 +187,26 @@ struct Canvas:
     ) -> None:
         host.draw_text(self.surf, s, Float32(x), Float32(y), Float32(w), Float32(h), size, weight, color, align, fam)
 
+    def text_f(
+        self,
+        s: String,
+        x: Float32,
+        y: Float32,
+        w: Float32,
+        h: Float32,
+        size: Float32,
+        weight: Int,
+        color: UInt32,
+        align: Int = LEFT,
+        fam: Int = FONT_UI,
+    ) -> None:
+        host.draw_text(self.surf, s, x, y, w, h, size, weight, color, align, fam)
+
     def text_w(self, s: String, size: Float32, weight: Int = 400, fam: Int = FONT_UI) -> Int:
-        return Int(host.text_width(s, size, weight, fam))
+        return Int(host.text_width(s, size, weight, fam) + Float32(0.5))
+
+    def text_w_f(self, s: String, size: Float32, weight: Int = 400, fam: Int = FONT_UI) -> Float32:
+        return host.text_width(s, size, weight, fam)
 
     def clip(self, x: Int, y: Int, w: Int, h: Int) -> None:
         host.push_clip(self.surf, Float32(x), Float32(y), Float32(max(w, 0)), Float32(max(h, 0)))

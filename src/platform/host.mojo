@@ -76,6 +76,7 @@ comptime VK_LEFT = 37
 comptime VK_UP = 38
 comptime VK_RIGHT = 39
 comptime VK_DOWN = 40
+comptime VK_INSERT = 45
 comptime VK_DELETE = 46
 comptime VK_F1 = 112
 comptime VK_F2 = 113
@@ -84,9 +85,13 @@ comptime VK_F4 = 115
 comptime VK_F5 = 116
 comptime VK_F6 = 117
 comptime VK_F7 = 118
+comptime VK_F8 = 119
 comptime VK_F9 = 120
+comptime VK_F10 = 121
 comptime VK_F11 = 122
 comptime VK_F12 = 123
+comptime VK_CLONE_ABOVE = 0xFFFD
+comptime VK_CLONE_BELOW = 0xFFFE
 comptime VK_DOUBLE_SHIFT = 0xFFFF
 comptime VK_OEM_PLUS = 187
 comptime VK_OEM_COMMA = 188
@@ -422,6 +427,22 @@ def sci_set_dark(dark: Bool):
     external_call["mc_sci_set_dark", NoneType](Int32(1) if dark else Int32(0))
 
 
+def sci_activate(editor_id: Int) -> Int:
+    return Int(external_call["mc_sci_activate", Int32](Int32(editor_id)))
+
+
+def sci_release(editor_id: Int):
+    external_call["mc_sci_release", NoneType](Int32(editor_id))
+
+
+def sci_unsplit():
+    external_call["mc_sci_unsplit", NoneType]()
+
+
+def sci_swap():
+    external_call["mc_sci_swap", NoneType]()
+
+
 def sci_split_create() -> Bool:
     return external_call["mc_sci_split_create", Int32]() != 0
 
@@ -432,6 +453,10 @@ def sci_split_rect(x: Int, y: Int, w: Int, h: Int):
 
 def sci_split_show(visible: Bool):
     external_call["mc_sci_split_show", NoneType](Int32(1) if visible else Int32(0))
+
+
+def keymap_set(code: Int):
+    external_call["mc_keymap_set", NoneType](Int32(code))
 
 
 def sci_target(which: Int):
@@ -570,11 +595,31 @@ def sci_replace_target(var text: String):
     )
 
 
+def sci_set_find_range(start: Int, end: Int):
+    external_call["mc_sci_set_find_range", NoneType](Int32(start), Int32(end))
+
+
+def sci_find_range() -> Tuple[Int, Int]:
+    var pair = List[Int32](length=2, fill=-1)
+    external_call["mc_sci_get_find_range", NoneType](pair.unsafe_ptr())
+    return Int(pair[0]), Int(pair[1])
+
+
+def sci_preview(var replacement: String) -> String:
+    var buf = List[Byte](length=1024, fill=0)
+    var n = Int(external_call["mc_sci_preview", Int32](
+        replacement.unsafe_ptr(), Int32(replacement.byte_length()), buf.unsafe_ptr(), Int32(len(buf))
+    ))
+    return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
 def sci_replace_one(
-    var find: String, var repl: String, flags: Int, start: Int, end: Int, out_pair: List[Int32]
+    var find: String, var repl: String, flags: Int, start: Int, end: Int, out_match: List[Int32]
 ) -> Bool:
+    if len(out_match) < 3:
+        return False
     return (
-        external_call["mc_sci_replace_one", Int32](
+        external_call["mc_sci_replace_match", Int32](
             find.unsafe_ptr(),
             Int32(find.byte_length()),
             repl.unsafe_ptr(),
@@ -582,7 +627,7 @@ def sci_replace_one(
             Int32(flags),
             Int32(start),
             Int32(end),
-            out_pair.unsafe_ptr(),
+            out_match.unsafe_ptr(),
 
         )
         != 0
@@ -590,15 +635,17 @@ def sci_replace_one(
 
 
 def sci_replace_all(
-    var find: String, var repl: String, flags: Int, out_count: List[Int32]
+    var find: String, var repl: String, flags: Int, start: Int, end: Int, out_count: List[Int32]
 ) -> Bool:
     return (
-        external_call["mc_sci_replace_all", Int32](
+        external_call["mc_sci_replace_range", Int32](
             find.unsafe_ptr(),
             Int32(find.byte_length()),
             repl.unsafe_ptr(),
             Int32(repl.byte_length()),
             Int32(flags),
+            Int32(start),
+            Int32(end),
             out_count.unsafe_ptr(),
         )
         != 0
@@ -812,6 +859,54 @@ def msgbox(title: String, text: String):
     )
 
 
+def debug_mkdir(folder: String) -> Bool:
+    return external_call["mc_debug_mkdir", Int32](folder.unsafe_ptr(), Int32(folder.byte_length())) != 0
+
+
+def debug_cleanup(folder: String) -> Bool:
+    return external_call["mc_debug_cleanup", Int32](folder.unsafe_ptr(), Int32(folder.byte_length())) != 0
+
+
+def debug_output(mut buf: List[Byte]) -> String:
+    if len(buf) == 0:
+        return ""
+    var n = Int(external_call["mc_debug_output", Int32](buf.unsafe_ptr(), Int32(len(buf))))
+    if n < 1:
+        return ""
+    return String(from_utf8_lossy=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def debug_start(spec: String) -> Bool:
+    return external_call["mc_debug_start", Int32](spec.unsafe_ptr(), Int32(spec.byte_length())) != 0
+
+
+def debug_points(spec: String):
+    external_call["mc_debug_points", NoneType](spec.unsafe_ptr(), Int32(spec.byte_length()))
+
+
+def debug_command(command: Int, frame: Int = 0):
+    external_call["mc_debug_command", NoneType](Int32(command), Int32(frame))
+
+
+def debug_poll(mut buf: List[Byte]) -> String:
+    if len(buf) == 0:
+        buf = List[Byte](length=524288, fill=0)
+    var n = Int(external_call["mc_debug_poll", Int32](buf.unsafe_ptr(), Int32(len(buf))))
+    if n < 1:
+        return ""
+    return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def debug_close():
+    external_call["mc_debug_close", NoneType]()
+
+
+def history_stamp() -> String:
+    var buf = List[Byte](length=64, fill=0)
+    var size = external_call["mc_history_stamp", Int32](buf.unsafe_ptr(), Int32(len(buf)))
+    return _buf_to_string(buf) if size > 0 else ""
+
+
 def time_ms() -> Int:
     return Int(external_call["mc_time_ms", Int64]())
 
@@ -825,6 +920,12 @@ def sleep_ms(ms: Int):
 
 
 # --- filesystem -------------------------------------------------------------
+def fs_same_path(a: String, b: String) -> Bool:
+    return external_call["mc_fs_same_path", Int32](
+        a.unsafe_ptr(), Int32(a.byte_length()), b.unsafe_ptr(), Int32(b.byte_length())
+    ) != 0
+
+
 def fs_exists(path: String) -> Bool:
     return external_call["mc_fs_exists", Int32](path.unsafe_ptr(), Int32(path.byte_length())) != 0
 
@@ -903,6 +1004,22 @@ def fs_remove_dir(path: String) -> Bool:
     return external_call["mc_fs_remove_dir", Int32](path.unsafe_ptr(), Int32(path.byte_length())) != 0
 
 
+def fs_list_local(dir: String) -> Tuple[Bool, String]:
+    """Enumerate regular files and directories without following NTFS links."""
+    var cap = 65536
+    while cap <= 16777216:
+        var buf = List[Byte](length=cap, fill=0)
+        var n = Int(external_call["mc_fs_list_local", Int32](
+            dir.unsafe_ptr(), Int32(dir.byte_length()), buf.unsafe_ptr(), Int32(cap)
+        ))
+        if n >= 0:
+            return (True, String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n)))
+        if n != -2:
+            break
+        cap *= 2
+    return (False, "")
+
+
 def fs_list(dir: String) -> String:
     var cap = 1024 * 1024
     var buf = List[Byte](length=cap, fill=0)
@@ -919,6 +1036,23 @@ def fs_list(dir: String) -> String:
 def fs_config_dir() -> String:
     var buf = List[Byte](length=1024, fill=0)
     _ = external_call["mc_fs_config_dir", Int32](buf.unsafe_ptr(), Int32(1024))
+    return _buf_to_string(buf)
+
+
+def font_names() -> String:
+    var buf = List[Byte](length=262144, fill=0)
+    _ = external_call["mc_font_names", Int32](buf.unsafe_ptr(), Int32(len(buf)))
+    return _buf_to_string(buf)
+
+
+def preview_font(name: String):
+    external_call["mc_preview_font", NoneType](name.unsafe_ptr(), Int32(name.byte_length()))
+
+
+def temp_source() -> String:
+    var buf = List[Byte](length=2048, fill=0)
+    if external_call["mc_temp_source", Int32](buf.unsafe_ptr(), Int32(2048)) == 0:
+        return ""
     return _buf_to_string(buf)
 
 
@@ -1049,3 +1183,92 @@ def arg(i: Int, buf: List[Byte]) -> String:
     if n <= 0:
         return String()
     return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def http_start(url: String, headers: String = "", out_path: String = "") -> Int:
+    return Int(
+        external_call["mc_http_start", Int32](
+            url.unsafe_ptr(),
+            Int32(url.byte_length()),
+            headers.unsafe_ptr(),
+            Int32(headers.byte_length()),
+            out_path.unsafe_ptr(),
+            Int32(out_path.byte_length()),
+        )
+    )
+
+
+def http_status(id: Int) -> Tuple[Int, Int, Int, Int, Int]:
+    var out = List[Int64](length=5, fill=0)
+    var ok = Int(external_call["mc_http_status", Int32](Int32(id), out.unsafe_ptr()))
+    if ok == 0:
+        return (2, 0, 0, -1, -1)
+    return (Int(out[0]), Int(out[1]), Int(out[2]), Int(out[3]), Int(out[4]))
+
+
+def http_read_body(id: Int) -> String:
+    var cap = 2 * 1024 * 1024
+    var buf = List[Byte](length=cap, fill=0)
+    var n = Int(external_call["mc_http_read_body", Int32](Int32(id), buf.unsafe_ptr(), Int32(cap)))
+    if n <= 0:
+        return String()
+    return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def http_read_etag(id: Int) -> String:
+    var buf = List[Byte](length=256, fill=0)
+    var n = Int(external_call["mc_http_read_etag", Int32](Int32(id), buf.unsafe_ptr(), Int32(len(buf))))
+    if n <= 0:
+        return String()
+    return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def http_read_sha256(id: Int) -> String:
+    var buf = List[Byte](length=128, fill=0)
+    var n = Int(external_call["mc_http_read_sha256", Int32](Int32(id), buf.unsafe_ptr(), Int32(len(buf))))
+    if n <= 0:
+        return String()
+    return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def http_cancel(id: Int):
+    external_call["mc_http_cancel", NoneType](Int32(id))
+
+
+def http_close(id: Int):
+    external_call["mc_http_close", NoneType](Int32(id))
+
+
+def proc_start_detached(exe: String, args: String, cwd: String, elevate: Bool = False) -> Bool:
+    return (
+        Int(
+            external_call["mc_proc_start_detached", Int32](
+                exe.unsafe_ptr(),
+                Int32(exe.byte_length()),
+                args.unsafe_ptr(),
+                Int32(args.byte_length()),
+                cwd.unsafe_ptr(),
+                Int32(cwd.byte_length()),
+                Int32(1 if elevate else 0),
+            )
+        )
+        != 0
+    )
+
+
+def get_pid() -> Int:
+    return Int(external_call["mc_get_pid", Int32]())
+
+
+def unix_time() -> Int:
+    return Int(external_call["mc_unix_time", Int64]())
+
+
+def fs_local_data_dir() -> String:
+    var buf = List[Byte](length=1024, fill=0)
+    _ = external_call["mc_fs_local_data_dir", Int32](buf.unsafe_ptr(), Int32(1024))
+    return _buf_to_string(buf)
+
+
+def is_msi_install() -> Bool:
+    return Int(external_call["mc_is_msi_install", Int32]()) != 0

@@ -1,20 +1,25 @@
 // moJoJo native host layer - Scintilla hosting, child processes, ConPTY, native dialogs.
 #include "mc_internal.h"
 #include <algorithm>
+#include <bcrypt.h>
 #include <cwctype>
+#include <map>
 #include <shellapi.h>
 #include <vector>
+#include <winhttp.h>
 #include <string>
 
 extern bool g_sciSuppress;
 
 // Scintilla message constants (verified against Scintilla.h 5.x).
 enum {
+    SCI_GETDOCPOINTER = 2357,
+    SCI_SETDOCPOINTER = 2358,
     SCI_ADDTEXT = 2001,
     SCI_GETLENGTH = 2006,
     SCI_GETCURRENTPOS = 2008,
     SCI_STARTSTYLING = 2032,
-    SCI_SETSTYLING = 2033,
+    SCI_SETSTYLINGEX = 2073,
     SCI_SETTEXT = 2181,
     SCI_GETTEXT = 2182,
     SCI_SETFOLDLEVEL = 2222,
@@ -24,7 +29,11 @@ enum {
     SCI_SETTARGETEND = 2192,
     SCI_SEARCHINTARGET = 2197,
     SCI_REPLACETARGET = 2194,
+    SCI_REPLACETARGETRE = 2195,
+    SCI_GETTAG = 2616,
+    SCI_GETTARGETTEXT = 2687,
     SCI_SETSEARCHFLAGS = 2198,
+    SCI_POSITIONAFTER = 2418,
     SCI_BEGINUNDOACTION = 2078,
     SCI_ENDUNDOACTION = 2079,
     SCI_GOTOLINE = 2024,
@@ -81,9 +90,15 @@ static HWND sci_t() {
 }
 
 static HWND sci_make_child(int id) {
+    // A jump can precede the first layout of a new tab. Give Scintilla
+    // the current pane size so it can scroll the target into context.
+    RECT pane{};
+    if (g.sci) GetClientRect(g.sci, &pane);
+    const int width = pane.right > 0 ? pane.right : 100;
+    const int height = pane.bottom > 0 ? pane.bottom : 100;
     HWND h = CreateWindowExW(0, L"Scintilla", L"",
                              WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                             0, 0, 100, 100, g.hwnd, (HMENU)(INT_PTR)id, g.hinst, nullptr);
+                             0, 0, width, height, g.hwnd, (HMENU)(INT_PTR)id, g.hinst, nullptr);
     if (h) {
         // Hide native Win32 scrollbars so no light bar ever clashes with dark themes.
         // Mojo renders custom Direct2D PyCharm-style overlay scrollbars synced to Scintilla.
@@ -117,18 +132,96 @@ MC_API int mc_sci_create(void) {
     return 1;
 }
 
+// An open tab owns a Scintilla window, created only on first activation.
+// Scintilla retains the undo stack, all selections, folds and viewport. Tab
+// reorder, Save As and multiple untitled documents never change the tab ID.
+static std::map<int, HWND> editors;
+static int nextEditorId = 1100;
+
+static void follow_document(HWND view, HWND source) {
+    if (!view) return;
+    auto doc = source ? SendMessageW(source, SCI_GETDOCPOINTER, 0, 0) : 0;
+    if (doc != SendMessageW(view, SCI_GETDOCPOINTER, 0, 0)) {
+        // SETDOCPOINTER acquires its own reference and releases the previous one.
+        SendMessageW(view, SCI_SETDOCPOINTER, 0, doc);
+    }
+}
+
+static void hide_or_dispose(HWND h, HWND remaining) {
+    if (!h) return;
+    if (remaining && GetDlgCtrlID(h) == GetDlgCtrlID(remaining)) {
+        // Two views of the same tab. Retain the surviving view and its state.
+        editors[GetDlgCtrlID(remaining)] = remaining;
+        DestroyWindow(h);
+    } else {
+        ShowWindow(h, SW_HIDE);
+    }
+}
+
+MC_API int mc_sci_activate(int id) {
+    HWND h = nullptr;
+    if (!id) {
+        id = nextEditorId++;
+        if (g.sci && GetDlgCtrlID(g.sci) == 1001) {
+            h = g.sci; // Adopt the initial window.
+            SetWindowLongPtrW(h, GWLP_ID, id);
+        } else {
+            h = sci_make_child(id);
+        }
+        if (!h) return 0;
+        editors[id] = h;
+    } else {
+        auto it = editors.find(id);
+        if (it == editors.end()) return 0;
+        h = it->second;
+    }
+    if (h != g.sci) {
+        HWND previous = g.sci;
+        g.sci = h;
+        hide_or_dispose(previous, g.sci2);
+        follow_document(g.sci3, g.sci);
+    }
+    g.sciTarget = 0;
+    return id;
+}
+
+MC_API void mc_sci_release(int id) {
+    auto it = editors.find(id);
+    if (it == editors.end()) return;
+    HWND h = it->second;
+    editors.erase(it);
+    if (g.sci == h) {
+        g.sci = nullptr;
+        follow_document(g.sci3, nullptr);
+    }
+    if (g.sci2 == h) g.sci2 = nullptr;
+    DestroyWindow(h);
+}
+
 MC_API int mc_sci_split_create(void) {
     if (g.sci2) return 1;
     if (!g.sci) return 0;
-    g.sci2 = sci_make_child(1002);
+    g.sci2 = sci_make_child(GetDlgCtrlID(g.sci));
     if (!g.sci2) return 0;
-    ShowWindow(g.sci2, SW_HIDE);
-    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0); // SCI_GETDOCPOINTER
-    if (doc) {
-        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);              // SCI_ADDREFDOCUMENT
-        SendMessageW(g.sci2, 2358, 0, (LPARAM)doc);             // SCI_SETDOCPOINTER
-    }
+    follow_document(g.sci2, g.sci);
+    auto caret = SendMessageW(g.sci, SCI_GETCURRENTPOS, 0, 0);
+    SendMessageW(g.sci2, SCI_SETEMPTYSELECTION, caret, 0);
+    SendMessageW(g.sci2, SCI_SETFIRSTVISIBLELINE, SendMessageW(g.sci, SCI_GETFIRSTVISIBLELINE, 0, 0), 0);
     return 1;
+}
+
+MC_API void mc_sci_unsplit(void) {
+    HWND other = g.sci2;
+    g.sci2 = nullptr;
+    hide_or_dispose(other, g.sci);
+    g.sciTarget = 0;
+}
+
+MC_API void mc_sci_swap(void) {
+    if (!g.sci2) return;
+    std::swap(g.sci, g.sci2);
+    g.sciTarget = 0;
+    follow_document(g.sci3, g.sci);
 }
 
 MC_API void mc_sci_split_rect(int x, int y, int w, int h) {
@@ -157,11 +250,7 @@ MC_API int mc_sci_minimap_create(void) {
     g.sci3 = sci_make_child(1003);
     if (!g.sci3) return 0;
     ShowWindow(g.sci3, SW_HIDE);
-    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0);
-    if (doc) {
-        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);
-        SendMessageW(g.sci3, 2358, 0, (LPARAM)doc);
-    }
+    follow_document(g.sci3, g.sci);
     EnableWindow(g.sci3, FALSE);
     return 1;
 }
@@ -277,19 +366,19 @@ MC_API long long mc_sci_send(unsigned int msg, long long wp, long long lp) {
 }
 
 MC_API int mc_sci_apply_styles(const int* starts, const int* lengths, const int* styles, int count) {
-    if (!sci_t() || !starts || !lengths || !styles) return 0;
+    if (!sci_t() || count < 0 || (count && (!starts || !lengths || !styles))) return 0;
     int total = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
-    if (total > 0) {
-        SendMessageW(sci_t(), SCI_STARTSTYLING, 0, 0);
-        SendMessageW(sci_t(), SCI_SETSTYLING, (WPARAM)total, 0);
-    }
+    if (total <= 0) return 0;
+    // One Scintilla update instead of clearing and restyling each token.
+    std::vector<unsigned char> bytes(total, 0);
     int applied = 0;
-    for (int i = 0; i < count; i++) {
-        if (lengths[i] <= 0) continue;
-        SendMessageW(sci_t(), SCI_STARTSTYLING, (WPARAM)starts[i], 0);
-        SendMessageW(sci_t(), SCI_SETSTYLING, (WPARAM)lengths[i], (LPARAM)styles[i]);
-        applied++;
+    for (int i = 0; i < count; ++i) {
+        if (starts[i] < 0 || starts[i] >= total || lengths[i] <= 0) continue;
+        memset(bytes.data() + starts[i], styles[i], std::min(lengths[i], total - starts[i]));
+        ++applied;
     }
+    SendMessageW(sci_t(), SCI_STARTSTYLING, 0, 0);
+    SendMessageW(sci_t(), SCI_SETSTYLINGEX, total, (LPARAM)bytes.data());
     return applied;
 }
 
@@ -366,6 +455,21 @@ MC_API void mc_sci_scroll_info(int* out6) {
     int mw = 0;
     for (int m = 0; m <= 4; m++) mw += (int)SendMessageW(h, 2243, (WPARAM)m, 0); // SCI_GETMARGINWIDTHN
     int text_vw = std::max(1, vw - mw);
+    // Scintilla only updates scrollWidth lazily after painting; measure visible lines eagerly
+    // so wide lines show the horizontal scrollbar immediately without requiring prior scroll.
+    int vis_end = std::min(total - 1, first + std::max(1, on_scr) + 1);
+    int max_vis_w = 0;
+    for (int v = first; v <= vis_end; v++) {
+        int dl = (int)SendMessageW(h, 2221, (WPARAM)v, 0); // SCI_DOCLINEFROMVISIBLE
+        int ep = (int)SendMessageW(h, 2136, (WPARAM)dl, 0); // SCI_GETLINEENDPOSITION
+        int px = (int)SendMessageW(h, 2164, 0, (LPARAM)ep); // SCI_POINTXFROMPOSITION
+        int lw = px - mw + xoff + 20;
+        if (lw > max_vis_w) max_vis_w = lw;
+    }
+    if (max_vis_w > sw) {
+        SendMessageW(h, 2274, (WPARAM)max_vis_w, 0); // SCI_SETSCROLLWIDTH
+        sw = max_vis_w;
+    }
     out6[0] = first;
     out6[1] = std::max(1, on_scr);
     out6[2] = std::max(1, total);
@@ -381,15 +485,50 @@ MC_API void mc_sci_set_scroll(int first_line, int x_offset) {
     if (x_offset >= 0) SendMessageW(h, SCI_SETXOFFSET, (WPARAM)x_offset, 0);
 }
 
+MC_API void mc_sci_set_find_range(int start, int end) {
+    g.findStart = start;
+    g.findEnd = end;
+}
+
+MC_API void mc_sci_get_find_range(int* out2) {
+    out2[0] = g.findStart;
+    out2[1] = g.findEnd;
+}
+
+static constexpr int kRegex = 0x00200000;
+
+// Scintilla expands \0..\9 from the last successful search. Accept $0..$9
+// as well, without interpreting any escapes in literal mode.
+static std::string replacement_text(const char* text, int len, int flags) {
+    if (!text || len <= 0) return {};
+    if (!(flags & kRegex)) return std::string(text, len);
+    std::string result;
+    for (int i = 0; i < len; ++i) {
+        const char c = text[i];
+        if (i + 1 < len && c == '\\') {
+            if (text[i + 1] != '$') result += c;
+            result += text[++i];
+        } else if (i + 1 < len && c == '$' && text[i + 1] == '$') {
+            result += '$';
+            ++i;
+        } else if (i + 1 < len && c == '$' && text[i + 1] >= '0' && text[i + 1] <= '9') {
+            result += '\\';
+            result += text[++i];
+        } else {
+            result += c;
+        }
+    }
+    return result;
+}
+
 static int sci_search_raw(const char* needle, int nlen, int flags, int from, int to,
                           int* out_start, int* out_end) {
-    if (!sci_t() || nlen <= 0) return 0;
-    std::string s(needle, (size_t)nlen);
+    if (!sci_t() || nlen <= 0 || from < 0 || from > to) return 0;
     SendMessageW(sci_t(), SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
     SendMessageW(sci_t(), SCI_SETTARGETSTART, (WPARAM)from, 0);
     SendMessageW(sci_t(), SCI_SETTARGETEND, (WPARAM)to, 0);
-    LRESULT pos = SendMessageW(sci_t(), SCI_SEARCHINTARGET, (WPARAM)nlen, (LPARAM)s.c_str());
-    if (pos < 0) return 0;
+    LRESULT pos = SendMessageW(sci_t(), SCI_SEARCHINTARGET, (WPARAM)nlen, (LPARAM)needle);
+    if (pos < from || SendMessageW(sci_t(), SCI_GETTARGETEND, 0, 0) > to) return 0;
     if (out_start) *out_start = (int)SendMessageW(sci_t(), SCI_GETTARGETSTART, 0, 0);
     if (out_end) *out_end = (int)SendMessageW(sci_t(), SCI_GETTARGETEND, 0, 0);
     return 1;
@@ -409,61 +548,117 @@ MC_API int mc_sci_replace_target(const char* text, int len) {
     return (int)SendMessageW(sci_t(), SCI_REPLACETARGET, (WPARAM)len, (LPARAM)s.c_str());
 }
 
-MC_API int mc_sci_replace_one(const char* find, int flen, const char* repl, int rlen, int flags,
-                              int from, int to, int* out2) {
+// Read a short, single-line preview before the next search changes the tags.
+MC_API int mc_sci_preview(const char* repl, int rlen, char* out, int cap) {
+    HWND h = sci_t();
+    if (!h || rlen <= 0 || rlen > 512 || cap <= 0) return 0;
+    const auto len = SendMessageW(h, SCI_GETTARGETEND, 0, 0) - SendMessageW(h, SCI_GETTARGETSTART, 0, 0);
+    if (len < 0 || len > 512) return 0;
+    char buf[513] = {};
+    SendMessageW(h, SCI_GETTARGETTEXT, 0, (LPARAM)buf);
+    std::string preview(buf, (size_t)len);
+    preview += " \xe2\x86\x92 ";
+    auto r = replacement_text(repl, rlen, kRegex);
+    for (size_t i = 0; i < r.size(); ++i) {
+        if (r[i] != '\\') {
+            preview += r[i];
+        } else {
+            if (++i == r.size()) return 0;
+            if (r[i] == '\\') {
+                preview += '\\';
+            } else if (r[i] >= '0' && r[i] <= '9') {
+                int tag = r[i] - '0';
+                auto n = tag ? SendMessageW(h, SCI_GETTAG, tag, 0) : len;
+                if (n < 0 || n > 512) return 0;
+                if (n > 0) {
+                    SendMessageW(h, tag ? SCI_GETTAG : SCI_GETTARGETTEXT, tag, (LPARAM)buf);
+                    preview.append(buf, (size_t)n);
+                }
+            } else {
+                return 0;
+            }
+        }
+        if (preview.size() > (size_t)cap) return 0;
+    }
+    if (preview.size() > (size_t)cap) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, preview.data(), (int)preview.size(), nullptr, 0)) return 0;
+    memcpy(out, preview.data(), preview.size());
+    return (int)preview.size();
+}
+
+MC_API int mc_sci_replace_match(const char* find, int flen, const char* repl, int rlen, int flags,
+                              int from, int to, int* out3) {
     if (!sci_t() || flen <= 0) return 0;
     int s0 = 0, e0 = 0;
     if (!sci_search_raw(find, flen, flags, from, to, &s0, &e0)) return 0;
-    std::string r(repl ? repl : "", (size_t)(repl && rlen > 0 ? rlen : 0));
-    int n = (int)SendMessageW(sci_t(), SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
-    if (out2) { out2[0] = s0; out2[1] = s0 + n; }
+    auto r = replacement_text(repl, rlen, flags);
+    int n = (int)SendMessageW(sci_t(), (flags & kRegex) ? SCI_REPLACETARGETRE : SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
+    if (n < 0) return 0;
+    if (out3) { out3[0] = s0; out3[1] = s0 + n; out3[2] = e0; }
     return 1;
 }
 
-MC_API int mc_sci_replace_all(const char* find, int flen, const char* repl, int rlen, int flags,
-                              int* out_count) {
-    if (!sci_t() || flen <= 0) return 0;
-    std::string f(find, (size_t)flen);
-    std::string r(repl ? repl : "", (size_t)(repl && rlen > 0 ? rlen : 0));
+MC_API int mc_sci_replace_range(const char* find, int flen, const char* repl, int rlen, int flags,
+                              int pos, int end, int* out_count) {
+    if (!sci_t() || flen <= 0 || pos < 0 || end > SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0)) return 0;
+    auto r = replacement_text(repl, rlen, flags);
     int count = 0;
     SendMessageW(sci_t(), SCI_BEGINUNDOACTION, 0, 0);
-    SendMessageW(sci_t(), SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
-    int end = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
-    int pos = 0;
-    while (pos <= end) {
-        SendMessageW(sci_t(), SCI_SETTARGETSTART, (WPARAM)pos, 0);
-        SendMessageW(sci_t(), SCI_SETTARGETEND, (WPARAM)end, 0);
-        LRESULT found = SendMessageW(sci_t(), SCI_SEARCHINTARGET, (WPARAM)flen, (LPARAM)f.c_str());
-        if (found < 0) break;
-        int ts = (int)SendMessageW(sci_t(), SCI_GETTARGETSTART, 0, 0);
-        int te = (int)SendMessageW(sci_t(), SCI_GETTARGETEND, 0, 0);
-        int tlen = (int)SendMessageW(sci_t(), SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
+    int ts, te;
+    while (sci_search_raw(find, flen, flags, pos, end, &ts, &te)) {
+        int tlen = (int)SendMessageW(sci_t(), (flags & kRegex) ? SCI_REPLACETARGETRE : SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
+        if (tlen < 0) break;
         count++;
-        if (te <= ts) pos = ts + 1;
-        else pos = ts + tlen;
-        end = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
-        if (count > 500000) break;
+        pos = ts + tlen;
+        end += tlen - (te - ts);
+        if (te == ts) {
+            // Skip the inserted replacement and advance one original UTF-8
+            // character. An empty match at EOF must be processed just once.
+            if (pos >= end) break;
+            int next = (int)SendMessageW(sci_t(), SCI_POSITIONAFTER, pos, 0);
+            if (next <= pos) break;
+            pos = next;
+        }
     }
     SendMessageW(sci_t(), SCI_ENDUNDOACTION, 0, 0);
     if (out_count) *out_count = count;
     return 1;
 }
 
-MC_API void mc_sci_goto(int line0, int col0) {
-    if (!sci_t()) return;
+static void sci_goto_pos_centered(HWND h, int line0, int col0) {
+    int total = (int)SendMessageW(h, SCI_GETLINECOUNT, 0, 0);
+    if (total <= 0) total = 1;
     if (line0 < 0) line0 = 0;
+    if (line0 >= total) line0 = total - 1;
     if (col0 < 0) col0 = 0;
-    int base = (int)SendMessageW(sci_t(), SCI_POSITIONFROMLINE, (WPARAM)line0, 0);
+    SendMessageW(h, 2234, (WPARAM)line0, 0); // SCI_ENSUREVISIBLEENFORCEPOLICY
+    int base = (int)SendMessageW(h, SCI_POSITIONFROMLINE, (WPARAM)line0, 0);
+    int endp = (int)SendMessageW(h, 2136, (WPARAM)line0, 0); // SCI_GETLINEENDPOSITION
     int pos = base + col0;
-    SendMessageW(sci_t(), SCI_SETSEL, (WPARAM)pos, (LPARAM)pos);
-    SendMessageW(sci_t(), SCI_SCROLLCARET, 0, 0);
+    if (pos > endp) pos = endp;
+    if (pos < base) pos = base;
+    SendMessageW(h, SCI_SETSEL, (WPARAM)pos, (LPARAM)pos);
+    int on_scr = (int)SendMessageW(h, SCI_LINESONSCREEN, 0, 0);
+    int vis = (int)SendMessageW(h, 2220, (WPARAM)line0, 0); // SCI_VISIBLEFROMDOCLINE
+    int first = (int)SendMessageW(h, SCI_GETFIRSTVISIBLELINE, 0, 0);
+    if (on_scr > 4 && (vis < first + 2 || vis >= first + on_scr - 2)) {
+        int target_first = vis - on_scr / 3;
+        if (target_first < 0) target_first = 0;
+        SendMessageW(h, SCI_SETFIRSTVISIBLELINE, (WPARAM)target_first, 0);
+    }
+    SendMessageW(h, SCI_SCROLLCARET, 0, 0);
+}
+
+MC_API void mc_sci_goto(int line0, int col0) {
+    HWND h = sci_t();
+    if (!h) return;
+    sci_goto_pos_centered(h, line0, col0);
 }
 
 MC_API void mc_sci_goto_line(int line1) {
-    if (!sci_t()) return;
-    if (line1 < 1) line1 = 1;
-    SendMessageW(sci_t(), SCI_GOTOLINE, (WPARAM)(line1 - 1), 0);
-    SendMessageW(sci_t(), SCI_SCROLLCARET, 0, 0);
+    HWND h = sci_t();
+    if (!h) return;
+    sci_goto_pos_centered(h, line1 - 1, 0);
 }
 
 MC_API void mc_sci_get_caret(int* out) {
@@ -479,19 +674,19 @@ MC_API void mc_sci_get_caret(int* out) {
 }
 
 // ---------------------------------------------------------------------------
-// Child processes (CreateProcessW + pipes + reader thread + job object)
+// Child processes (CreateProcessW + polled pipes + job object)
 // ---------------------------------------------------------------------------
 struct ProcSlot {
     bool used = false;
     bool closing = false;
+    bool starting = false;
+    bool cancelled = false;
+    std::wstring app, command, directory;
     HANDLE hProcess = nullptr;
     HANDLE hJob = nullptr;
     HANDLE hThread = nullptr;
     HANDLE hStdinWrite = nullptr;
     HANDLE hReadPipe = nullptr;
-    std::thread reader;
-    std::mutex mu;
-    std::string out;
     std::atomic<bool> exited{false};
     DWORD exitCode = 0;
 };
@@ -506,81 +701,133 @@ void mc_procs_init() {
     SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", L"1");
 }
 
-static void proc_reader(ProcSlot* p);
-
-static int proc_start_impl(const wchar_t* app_name, std::wstring wcmd, const char* cwd_utf8, int cwd_len) {
-    std::lock_guard<std::mutex> lk(g_procMu);
-    int idx = -1;
-    for (int i = 0; i < PROC_MAX; i++) {
-        if (!g_procs[i].used) { idx = i; break; }
-    }
-    if (idx < 0) return -1;
-    ProcSlot* p = &g_procs[idx];
+// Own the command strings until CreateProcessW finishes. On some machines
+// Windows can spend over a second creating the compiler process.
+static bool proc_launch(ProcSlot* p) {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
     HANDLE outRead = nullptr, outWrite = nullptr, inRead = nullptr, inWrite = nullptr;
-    if (!CreatePipe(&outRead, &outWrite, &sa, 0)) return -1;
+    if (!CreatePipe(&outRead, &outWrite, &sa, 65536)) return false;
     if (!CreatePipe(&inRead, &inWrite, &sa, 0)) {
         CloseHandle(outRead); CloseHandle(outWrite);
-        return -1;
+        return false;
     }
     SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
 
-    std::wstring wcwd = mc_w(cwd_utf8, cwd_len);
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = outWrite;
-    si.hStdError = outWrite;
-    si.hStdInput = inRead;
+    // Attach the job at creation, not after CreateProcess returns. Otherwise
+    // closing the IDE mid-launch can leave a suspended compiler behind.
+    p->hJob = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.StartupInfo.wShowWindow = SW_HIDE;
+    si.StartupInfo.hStdOutput = outWrite;
+    si.StartupInfo.hStdError = outWrite;
+    si.StartupInfo.hStdInput = inRead;
     PROCESS_INFORMATION pi{};
-    std::vector<wchar_t> cmdbuf(wcmd.begin(), wcmd.end());
-    cmdbuf.push_back(L'\0');
-    BOOL ok = CreateProcessW(app_name, cmdbuf.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, nullptr,
-                             wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+    std::vector<BYTE> storage(size);
+    si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    HANDLE inherited[] = {outWrite, inRead};
+    BOOL ok = FALSE;
+    if (p->hJob && SetInformationJobObject(p->hJob, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
+        && InitializeProcThreadAttributeList(si.lpAttributeList, 2, 0, &size)) {
+        if (UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                      &p->hJob, sizeof(HANDLE), nullptr, nullptr)
+            && UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                         inherited, sizeof(inherited), nullptr, nullptr)) {
+            ok = CreateProcessW(p->app.empty() ? nullptr : p->app.c_str(), p->command.data(), nullptr, nullptr, TRUE,
+                                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                                nullptr, p->directory.empty() ? nullptr : p->directory.c_str(), &si.StartupInfo, &pi);
+        }
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+    }
     CloseHandle(outWrite);
     CloseHandle(inRead);
     if (!ok) {
         CloseHandle(outRead);
         CloseHandle(inWrite);
-        return -1;
+        return false;
     }
-    p->used = true;
+
     p->hProcess = pi.hProcess;
     p->hThread = pi.hThread;
     p->hStdinWrite = inWrite;
     p->hReadPipe = outRead;
     p->exited = false;
     p->exitCode = 0;
-    {
-        std::lock_guard<std::mutex> lk2(p->mu);
-        p->out.clear();
-    }
-    p->hJob = CreateJobObjectW(nullptr, nullptr);
-    if (p->hJob) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
-        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(p->hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
-        AssignProcessToJobObject(p->hJob, p->hProcess);
-    }
-    ResumeThread(pi.hThread);
-    p->reader = std::thread(proc_reader, p);
-    return idx + 1;
+    return true;
 }
 
-static void proc_reader(ProcSlot* p) {
-    char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(p->hReadPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
-        std::lock_guard<std::mutex> lk(p->mu);
-        if (p->out.size() < (64u << 20)) p->out.append(buf, (size_t)n);
+static void proc_release(ProcSlot* p) {
+    if (p->hJob) TerminateJobObject(p->hJob, 1);
+    for (HANDLE* h : {&p->hReadPipe, &p->hStdinWrite, &p->hThread, &p->hProcess, &p->hJob}) {
+        if (*h) CloseHandle(*h);
+        *h = nullptr;
     }
-    CloseHandle(p->hReadPipe);
-    p->hReadPipe = nullptr;
+    p->used = false;
+}
+
+bool DebugChild::launch(const std::wstring& exe, const std::wstring& cwd) {
+    ProcSlot slot{};
+    slot.app = exe;
+    slot.command = L"\"" + exe + L"\"";
+    slot.directory = cwd;
+    if (!proc_launch(&slot)) {
+        proc_release(&slot);
+        return false;
+    }
+    CloseHandle(slot.hStdinWrite);
+    process = slot.hProcess;
+    thread = slot.hThread;
+    job = slot.hJob;
+    output = slot.hReadPipe;
+    return true;
+}
+
+DebugChild::~DebugChild() {
+    if (job) CloseHandle(job);
+    if (process) WaitForSingleObject(process, 1500);
+    for (HANDLE handle : {process, thread, output}) if (handle) CloseHandle(handle);
+}
+
+static void CALLBACK proc_launch_worker(PTP_CALLBACK_INSTANCE, void* context) {
+    auto* p = static_cast<ProcSlot*>(context);
+    bool ok = proc_launch(p);
+    std::lock_guard<std::mutex> lk(g_procMu);
+    p->starting = false;
+    if (!ok) {
+        p->exitCode = (DWORD)-1;
+        p->exited = true;
+    } else if (p->cancelled || p->closing) {
+        // Never execute a command cancelled while Windows was creating it.
+        TerminateProcess(p->hProcess, 1);
+    } else {
+        ResumeThread(p->hThread);
+    }
+    if (p->closing) proc_release(p);
+}
+
+static int proc_start_impl(const wchar_t* app_name, std::wstring wcmd, const char* cwd_utf8, int cwd_len) {
+    std::lock_guard<std::mutex> lk(g_procMu);
+    for (int i = 0; i < PROC_MAX; ++i) {
+        auto& p = g_procs[i];
+        if (p.used) continue;
+        p.app = app_name ? app_name : L"";
+        p.command = std::move(wcmd);
+        p.directory = mc_w(cwd_utf8, cwd_len);
+        p.cancelled = p.closing = false;
+        p.used = p.starting = true;
+        if (TrySubmitThreadpoolCallback(proc_launch_worker, &p, nullptr)) return i + 1;
+        p.used = p.starting = false;
+        return -1;
+    }
+    return -1;
 }
 
 MC_API int mc_proc_start(const char* cmdline_utf8, int cmd_len, const char* cwd_utf8, int cwd_len) {
@@ -606,7 +853,7 @@ static ProcSlot* proc_get(int id) {
     int idx = id - 1;
     if (idx < 0 || idx >= PROC_MAX) return nullptr;
     ProcSlot* p = &g_procs[idx];
-    if (!p->used) return nullptr;
+    if (!p->used || p->closing) return nullptr;
     return p;
 }
 
@@ -614,6 +861,7 @@ MC_API int mc_proc_running(int id) {
     std::lock_guard<std::mutex> lk(g_procMu);
     ProcSlot* p = proc_get(id);
     if (!p) return -1;
+    if (p->starting) return 1;
     if (p->exited.load()) return 0;
     if (WaitForSingleObject(p->hProcess, 0) == WAIT_OBJECT_0) {
         DWORD code = 0;
@@ -629,6 +877,7 @@ MC_API int mc_proc_exit_code(int id) {
     std::lock_guard<std::mutex> lk(g_procMu);
     ProcSlot* p = proc_get(id);
     if (!p) return -1;
+    if (p->starting) return -1;
     if (!p->exited.load() && WaitForSingleObject(p->hProcess, 0) == WAIT_OBJECT_0) {
         DWORD code = 0;
         GetExitCodeProcess(p->hProcess, &code);
@@ -639,26 +888,22 @@ MC_API int mc_proc_exit_code(int id) {
 }
 
 MC_API int mc_proc_read(int id, char* buf, int cap) {
+    std::lock_guard<std::mutex> lk(g_procMu);
     ProcSlot* p = proc_get(id);
-    if (!p || !buf || cap <= 0) return 0;
-    std::lock_guard<std::mutex> lk(p->mu);
-    int n = (int)p->out.size();
-    if (n > cap) {
-        n = cap;
-        for (int k = n - 1; k > 0; k--) {
-            if (p->out[(size_t)k] == '\n') { n = k + 1; break; }
-        }
-    }
-    if (n > 0) {
-        memcpy(buf, p->out.data(), (size_t)n);
-        p->out.erase(0, (size_t)n);
-    }
-    return n;
+    if (!p || p->starting || !p->hReadPipe || !buf || cap <= 0) return 0;
+    // Only the UI consumes this pipe. Never wait for more bytes or for EOF
+    // from a descendant that inherited the writer.
+    DWORD available = 0, count = 0;
+    if (!PeekNamedPipe(p->hReadPipe, nullptr, 0, nullptr, &available, nullptr) || !available)
+        return 0;
+    DWORD size = (std::min)(available, static_cast<DWORD>(cap));
+    return ReadFile(p->hReadPipe, buf, size, &count, nullptr) ? static_cast<int>(count) : 0;
 }
 
 MC_API int mc_proc_write(int id, const char* buf, int len) {
+    std::lock_guard<std::mutex> lk(g_procMu);
     ProcSlot* p = proc_get(id);
-    if (!p || !p->hStdinWrite || !buf || len <= 0) return 0;
+    if (!p || p->starting || !p->hStdinWrite || !buf || len <= 0) return 0;
     DWORD written = 0;
     if (!WriteFile(p->hStdinWrite, buf, (DWORD)len, &written, nullptr)) return 0;
     return (int)written;
@@ -668,34 +913,17 @@ MC_API void mc_proc_kill(int id) {
     std::lock_guard<std::mutex> lk(g_procMu);
     ProcSlot* p = proc_get(id);
     if (!p) return;
+    if (p->starting) { p->cancelled = true; return; }
     if (p->hJob) TerminateJobObject(p->hJob, 1);
     if (p->hProcess) TerminateProcess(p->hProcess, 1);
 }
 
 MC_API void mc_proc_close(int id) {
-    ProcSlot* p = nullptr;
-    {
-        std::lock_guard<std::mutex> lk(g_procMu);
-        p = proc_get(id);
-        if (!p || p->closing) return;
-        p->closing = true;
-    }
-    if (p->hJob) TerminateJobObject(p->hJob, 1);
-    if (p->reader.joinable()) p->reader.join();
-    if (p->hReadPipe) { CloseHandle(p->hReadPipe); p->hReadPipe = nullptr; }
-    if (p->hStdinWrite) { CloseHandle(p->hStdinWrite); p->hStdinWrite = nullptr; }
-    if (p->hThread) { CloseHandle(p->hThread); p->hThread = nullptr; }
-    if (p->hProcess) { CloseHandle(p->hProcess); p->hProcess = nullptr; }
-    if (p->hJob) { CloseHandle(p->hJob); p->hJob = nullptr; }
-    {
-        std::lock_guard<std::mutex> lk2(p->mu);
-        p->out.clear();
-    }
-    {
-        std::lock_guard<std::mutex> lk(g_procMu);
-        p->used = false;
-        p->closing = false;
-    }
+    std::lock_guard<std::mutex> lk(g_procMu);
+    ProcSlot* p = proc_get(id);
+    if (!p) return;
+    if (p->starting) { p->closing = true; return; }
+    proc_release(p);
 }
 
 // ---------------------------------------------------------------------------
@@ -1114,6 +1342,21 @@ MC_API int mc_confirm(const char* title, int title_len, const char* text, int te
     return -1;
 }
 
+// The UTC file time orders runs across clock changes. Store a separate
+// local wall-clock label so the history view can show the time of the run.
+MC_API int mc_history_stamp(char* out, int cap) {
+    FILETIME utc{}, local{};
+    SYSTEMTIME t{};
+    GetSystemTimePreciseAsFileTime(&utc);
+    if (!FileTimeToLocalFileTime(&utc, &local) || !FileTimeToSystemTime(&local, &t)) return 0;
+    ULARGE_INTEGER id{};
+    id.LowPart = utc.dwLowDateTime;
+    id.HighPart = utc.dwHighDateTime;
+    return sprintf_s(out, cap, "%020llu-%010lu %04u-%02u-%02u %02u:%02u:%02u",
+                     id.QuadPart, GetCurrentProcessId(), t.wYear, t.wMonth, t.wDay,
+                     t.wHour, t.wMinute, t.wSecond);
+}
+
 MC_API long long mc_time_ms(void) {
     return (long long)GetTickCount64();
 }
@@ -1173,6 +1416,24 @@ static bool mkdirs_w(const std::wstring& dir) {
         return GetLastError() == ERROR_ALREADY_EXISTS;
     }
     return true;
+}
+
+// Compiler locations often omit "." and ".." present in command-line
+// arguments. Resolve them without opening files or changing the process cwd.
+MC_API int mc_fs_same_path(const char* a, int alen, const char* b, int blen) {
+    if (!a || !b || alen <= 0 || blen <= 0) return 0;
+    auto absolute = [](const std::wstring& path) -> std::wstring {
+        const DWORD cap = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+        if (!cap) return {};
+        std::wstring result(cap, L'\0');
+        const DWORD size = GetFullPathNameW(path.c_str(), cap, result.data(), nullptr);
+        if (!size || size >= cap) return {};
+        result.resize(size);
+        return result;
+    };
+    auto x = absolute(fs_w(a, alen)), y = absolute(fs_w(b, blen));
+    return !x.empty() && !y.empty() &&
+        CompareStringOrdinal(x.c_str(), -1, y.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
 
 MC_API int mc_fs_exists(const char* p, int len) {
@@ -1353,7 +1614,7 @@ MC_API int mc_fs_remove_dir(const char* p, int len) {
     return remove_dir_recursive_w(w, 0) ? 1 : 0;
 }
 
-MC_API int mc_fs_list(const char* p, int len, char* out, int cap) {
+static int fs_list_impl(const char* p, int len, char* out, int cap, bool localOnly) {
     if (!out || cap <= 0) return -1;
     out[0] = 0;
     std::wstring dir = fs_w(p, len);
@@ -1366,6 +1627,9 @@ MC_API int mc_fs_list(const char* p, int len, char* out, int cap) {
     do {
         std::wstring name(fd.cFileName);
         if (name == L"." || name == L"..") continue;
+        // Recursive test discovery must not follow junctions or linked files
+        // out of the selected tree, or recurse through a symlink cycle.
+        if (localOnly && (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         items.emplace_back(isDir, name);
     } while (FindNextFileW(h, &fd));
@@ -1381,12 +1645,23 @@ MC_API int mc_fs_list(const char* p, int len, char* out, int cap) {
     for (auto& it : items) {
         std::string line = (it.first ? "D\t" : "F\t") + mc_wide_to_utf8(it.second.c_str(), (int)it.second.size()) + "\n";
         int need = (int)line.size();
-        if (used + need > cap - 1) break;
+        if (used + need > cap - 1) {
+            if (localOnly) return -2;
+            break;
+        }
         memcpy(out + used, line.data(), (size_t)need);
         used += need;
     }
     out[used] = 0;
     return used;
+}
+
+MC_API int mc_fs_list(const char* p, int len, char* out, int cap) {
+    return fs_list_impl(p, len, out, cap, false);
+}
+
+MC_API int mc_fs_list_local(const char* p, int len, char* out, int cap) {
+    return fs_list_impl(p, len, out, cap, true);
 }
 
 MC_API int mc_fs_config_dir(char* out, int cap) {
@@ -1411,6 +1686,20 @@ MC_API int mc_fs_config_dir(char* out, int cap) {
     return 1;
 }
 
+MC_API int mc_temp_source(char* out, int cap) {
+    wchar_t dir[MAX_PATH], file[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, dir);
+    if (!n || n >= MAX_PATH || !GetTempFileNameW(dir, L"mjj", 0, file)) return 0;
+    std::wstring path(file);
+    path.replace(path.size() - 4, 4, L".mojo");
+    if (cap < 4 * MAX_PATH || !MoveFileW(file, path.c_str())) {
+        DeleteFileW(file);
+        return 0;
+    }
+    fs_put_utf8(path, out, cap);
+    return 1;
+}
+
 MC_API int mc_fs_temp_dir(char* out, int cap) {
     wchar_t buf[1024];
     DWORD n = GetTempPathW(1024, buf);
@@ -1432,14 +1721,18 @@ MC_API int mc_which(const char* name, int nlen, char* out, int cap) {
     if (out && cap > 0) out[0] = 0;
     std::wstring exe = fs_w(name, nlen);
     if (exe.empty()) return 0;
-    wchar_t buf[8192];
-    DWORD n = GetEnvironmentVariableW(L"PATH", buf, 8192);
-    if (n == 0 || n >= 8192) return 0;
-    std::wstring path(buf, n);
+    DWORD need = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (need == 0) return 0;
+    std::wstring path(need, L'\0');
+    DWORD n = GetEnvironmentVariableW(L"PATH", path.data(), need);
+    if (n == 0 || n >= need) return 0;
+    path.resize(n);
     size_t start = 0;
     while (start <= path.size()) {
         size_t semi = path.find(L';', start);
         std::wstring dir = path.substr(start, semi == std::wstring::npos ? std::wstring::npos : semi - start);
+        while (!dir.empty() && (dir.front() == L' ' || dir.front() == L'"')) dir.erase(dir.begin());
+        while (!dir.empty() && (dir.back() == L' ' || dir.back() == L'"')) dir.pop_back();
         if (!dir.empty() && dir != L"." && dir != L".\\") {
             if (dir.back() == L'\\' || dir.back() == L'/') dir.pop_back();
             if (dir.size() >= 2 && dir[1] == L':') {
@@ -1574,4 +1867,464 @@ MC_API int mc_proc_run_sync(const char* cmdline_utf8, int cmd_len, const char* c
     if (!cmdline_utf8 || cmd_len <= 0) return -1;
     std::wstring wcmd = L"cmd.exe /d /s /c \"" + mc_w(cmdline_utf8, cmd_len) + L"\"";
     return proc_run_impl(nullptr, std::move(wcmd), cwd_utf8, cwd_len, out, cap, timeout_ms, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Auto-updater host primitives: async WinHTTP + CNG SHA-256 + detached launch
+// ---------------------------------------------------------------------------
+namespace {
+constexpr int HTTP_MAX = 4;
+constexpr size_t HTTP_MEM_CAP = 2 * 1024 * 1024;
+
+struct HttpSlot {
+    bool used = false;
+    std::atomic<int> state{0};         // 0=running, 1=done, 2=failed, 3=cancelled
+    std::atomic<int> httpStatus{0};
+    std::atomic<int64_t> downloaded{0};
+    std::atomic<int64_t> total{-1};
+    std::atomic<int> winErr{0};
+    std::atomic<bool> cancelled{false};
+    std::wstring url;
+    std::wstring headers;
+    std::wstring outPath;
+    std::string body;
+    std::string etag;
+    std::string sha256;
+    std::mutex handleMu;
+    HINTERNET hSession = nullptr;
+    HINTERNET hConnect = nullptr;
+    HINTERNET hRequest = nullptr;
+    std::thread worker;
+};
+
+HttpSlot g_http[HTTP_MAX];
+std::mutex g_httpMu;
+
+void http_close_handles(HttpSlot* s) {
+    std::lock_guard<std::mutex> lk(s->handleMu);
+    if (s->hRequest) { WinHttpCloseHandle(s->hRequest); s->hRequest = nullptr; }
+    if (s->hConnect) { WinHttpCloseHandle(s->hConnect); s->hConnect = nullptr; }
+    if (s->hSession) { WinHttpCloseHandle(s->hSession); s->hSession = nullptr; }
+}
+
+bool http_is_loopback(const std::wstring& host) {
+    return _wcsicmp(host.c_str(), L"127.0.0.1") == 0
+        || _wcsicmp(host.c_str(), L"localhost") == 0
+        || host == L"[::1]" || host == L"::1";
+}
+
+void http_worker(HttpSlot* s) {
+    auto fail = [&](DWORD err) {
+        if (s->cancelled.load()) {
+            s->state.store(3);
+        } else {
+            s->winErr.store((int)err);
+            s->state.store(2);
+        }
+        http_close_handles(s);
+    };
+
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[512]{};
+    wchar_t pathBuf[2048]{};
+    wchar_t extraBuf[1024]{};
+    uc.lpszHostName = hostBuf;
+    uc.dwHostNameLength = 512;
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = 2048;
+    uc.lpszExtraInfo = extraBuf;
+    uc.dwExtraInfoLength = 1024;
+    if (!WinHttpCrackUrl(s->url.c_str(), (DWORD)s->url.size(), 0, &uc)) {
+        fail(GetLastError());
+        return;
+    }
+
+    std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
+    bool isHttps = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+    if (!isHttps && !(uc.nScheme == INTERNET_SCHEME_HTTP && http_is_loopback(host))) {
+        fail(ERROR_WINHTTP_INVALID_URL);
+        return;
+    }
+
+    std::wstring fullPath(uc.lpszUrlPath, uc.dwUrlPathLength);
+    if (uc.dwExtraInfoLength > 0) fullPath.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+    if (fullPath.empty()) fullPath = L"/";
+
+    HINTERNET hSess = WinHttpOpen(L"moJoJo-Updater/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSess) {
+        hSess = WinHttpOpen(L"moJoJo-Updater/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!hSess) { fail(GetLastError()); return; }
+    {
+        std::lock_guard<std::mutex> lk(s->handleMu);
+        if (s->cancelled.load()) { WinHttpCloseHandle(hSess); s->state.store(3); return; }
+        s->hSession = hSess;
+    }
+    WinHttpSetTimeouts(hSess, 10000, 15000, 15000, 30000);
+    if (isHttps) {
+        DWORD redirPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(hSess, WINHTTP_OPTION_REDIRECT_POLICY, &redirPolicy, sizeof(redirPolicy));
+    }
+
+    HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), uc.nPort, 0);
+    if (!hConn) { fail(GetLastError()); return; }
+    {
+        std::lock_guard<std::mutex> lk(s->handleMu);
+        if (s->cancelled.load()) { WinHttpCloseHandle(hConn); http_close_handles(s); s->state.store(3); return; }
+        s->hConnect = hConn;
+    }
+
+    DWORD flags = isHttps ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", fullPath.c_str(), nullptr,
+                                        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hReq) { fail(GetLastError()); return; }
+    {
+        std::lock_guard<std::mutex> lk(s->handleMu);
+        if (s->cancelled.load()) { WinHttpCloseHandle(hReq); http_close_handles(s); s->state.store(3); return; }
+        s->hRequest = hReq;
+    }
+
+    if (!s->headers.empty()) {
+        WinHttpAddRequestHeaders(hReq, s->headers.c_str(), (DWORD)s->headers.size(),
+                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+    }
+
+    if (!WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+        || !WinHttpReceiveResponse(hReq, nullptr)) {
+        fail(GetLastError());
+        return;
+    }
+
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize, WINHTTP_NO_HEADER_INDEX);
+    s->httpStatus.store((int)status);
+
+    wchar_t clBuf[64]{};
+    DWORD clSize = sizeof(clBuf);
+    if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX,
+                            clBuf, &clSize, WINHTTP_NO_HEADER_INDEX)) {
+        int64_t parsedLen = _wcstoi64(clBuf, nullptr, 10);
+        if (parsedLen >= 0) s->total.store(parsedLen);
+    }
+
+    wchar_t etagBuf[256]{};
+    DWORD etagSize = sizeof(etagBuf);
+    if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_ETAG, WINHTTP_HEADER_NAME_BY_INDEX,
+                            etagBuf, &etagSize, WINHTTP_NO_HEADER_INDEX)) {
+        s->etag = mc_wide_to_utf8(etagBuf, (int)(etagSize / sizeof(wchar_t)));
+    }
+
+    if (status == 304) {
+        http_close_handles(s);
+        s->state.store(1);
+        return;
+    }
+
+    if (!s->outPath.empty()) {
+        if (status < 200 || status >= 300) {
+            fail(ERROR_WINHTTP_INVALID_SERVER_RESPONSE);
+            return;
+        }
+        size_t slash = s->outPath.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) mkdirs_w(s->outPath.substr(0, slash));
+        std::wstring partPath = s->outPath + L".part";
+        HANDLE hf = CreateFileW(partPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) { fail(GetLastError()); return; }
+
+        BCRYPT_ALG_HANDLE hAlg = nullptr;
+        BCRYPT_HASH_HANDLE hHash = nullptr;
+        DWORD hashObjLen = 0, cbData = 0, hashLen = 0;
+        std::vector<BYTE> hashObj;
+        bool hashOk = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))
+            && BCRYPT_SUCCESS(BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&hashObjLen, sizeof(hashObjLen), &cbData, 0))
+            && BCRYPT_SUCCESS(BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, (PUCHAR)&hashLen, sizeof(hashLen), &cbData, 0))
+            && hashLen == 32;
+        if (hashOk) {
+            hashObj.resize(hashObjLen);
+            hashOk = BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, hashObj.data(), hashObjLen, nullptr, 0, 0));
+        }
+
+        auto cleanup_file_hash = [&](bool deletePart) {
+            if (hHash) BCryptDestroyHash(hHash);
+            if (hAlg) BCryptCloseAlgorithmProvider(hAlg, 0);
+            if (hf != INVALID_HANDLE_VALUE) CloseHandle(hf);
+            if (deletePart) DeleteFileW(partPath.c_str());
+        };
+
+        if (!hashOk) {
+            cleanup_file_hash(true);
+            fail(ERROR_INTERNAL_ERROR);
+            return;
+        }
+
+        std::vector<BYTE> chunk(65536);
+        while (!s->cancelled.load()) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(hReq, &avail)) {
+                DWORD e = GetLastError();
+                cleanup_file_hash(true);
+                fail(e);
+                return;
+            }
+            if (avail == 0) break;
+            DWORD toRead = std::min<DWORD>(avail, (DWORD)chunk.size());
+            DWORD got = 0;
+            if (!WinHttpReadData(hReq, chunk.data(), toRead, &got)) {
+                DWORD e = GetLastError();
+                cleanup_file_hash(true);
+                fail(e);
+                return;
+            }
+            if (got == 0) break;
+            DWORD written = 0;
+            if (!WriteFile(hf, chunk.data(), got, &written, nullptr) || written != got) {
+                DWORD e = GetLastError();
+                cleanup_file_hash(true);
+                fail(e);
+                return;
+            }
+            if (!BCRYPT_SUCCESS(BCryptHashData(hHash, chunk.data(), got, 0))) {
+                cleanup_file_hash(true);
+                fail(ERROR_INTERNAL_ERROR);
+                return;
+            }
+            s->downloaded.fetch_add((int64_t)got);
+        }
+
+        if (s->cancelled.load()) {
+            cleanup_file_hash(true);
+            http_close_handles(s);
+            s->state.store(3);
+            return;
+        }
+
+        BYTE digest[32]{};
+        if (!BCRYPT_SUCCESS(BCryptFinishHash(hHash, digest, 32, 0))) {
+            cleanup_file_hash(true);
+            fail(ERROR_INTERNAL_ERROR);
+            return;
+        }
+        static const char hex[] = "0123456789abcdef";
+        s->sha256.clear();
+        s->sha256.reserve(64);
+        for (int i = 0; i < 32; ++i) {
+            s->sha256.push_back(hex[(digest[i] >> 4) & 0xF]);
+            s->sha256.push_back(hex[digest[i] & 0xF]);
+        }
+
+        FlushFileBuffers(hf);
+        cleanup_file_hash(false);
+        if (!MoveFileExW(partPath.c_str(), s->outPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DWORD e = GetLastError();
+            DeleteFileW(partPath.c_str());
+            fail(e);
+            return;
+        }
+        http_close_handles(s);
+        s->state.store(1);
+        return;
+    }
+
+    // In-memory body read (bounded to HTTP_MEM_CAP).
+    s->body.clear();
+    char buf[16384];
+    while (!s->cancelled.load()) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(hReq, &avail)) { fail(GetLastError()); return; }
+        if (avail == 0) break;
+        DWORD toRead = std::min<DWORD>(avail, (DWORD)sizeof(buf));
+        DWORD got = 0;
+        if (!WinHttpReadData(hReq, buf, toRead, &got)) { fail(GetLastError()); return; }
+        if (got == 0) break;
+        s->downloaded.fetch_add((int64_t)got);
+        if (s->body.size() < HTTP_MEM_CAP) {
+            size_t keep = std::min<size_t>((size_t)got, HTTP_MEM_CAP - s->body.size());
+            s->body.append(buf, keep);
+        }
+    }
+    if (s->cancelled.load()) {
+        http_close_handles(s);
+        s->state.store(3);
+        return;
+    }
+    http_close_handles(s);
+    s->state.store(1);
+}
+} // namespace
+
+MC_API int mc_http_start(const char* url_utf8, int url_len,
+                         const char* headers_utf8, int headers_len,
+                         const char* out_utf8, int out_len) {
+    if (!url_utf8 || url_len <= 0) return -1;
+    std::lock_guard<std::mutex> lk(g_httpMu);
+    for (int i = 0; i < HTTP_MAX; ++i) {
+        HttpSlot& s = g_http[i];
+        if (s.used) continue;
+        if (s.worker.joinable()) s.worker.join();
+        s.used = true;
+        s.state.store(0);
+        s.httpStatus.store(0);
+        s.downloaded.store(0);
+        s.total.store(-1);
+        s.winErr.store(0);
+        s.cancelled.store(false);
+        s.url = mc_w(url_utf8, url_len);
+        s.headers = (headers_utf8 && headers_len > 0) ? mc_w(headers_utf8, headers_len) : std::wstring();
+        s.outPath = (out_utf8 && out_len > 0) ? mc_w(out_utf8, out_len) : std::wstring();
+        s.body.clear();
+        s.etag.clear();
+        s.sha256.clear();
+        s.worker = std::thread(http_worker, &s);
+        return i + 1;
+    }
+    return -1;
+}
+
+MC_API int mc_http_status(int id, int64_t* out5) {
+    if (id < 1 || id > HTTP_MAX || !out5) return 0;
+    HttpSlot& s = g_http[id - 1];
+    if (!s.used) return 0;
+    out5[0] = (int64_t)s.state.load();
+    out5[1] = (int64_t)s.httpStatus.load();
+    out5[2] = s.downloaded.load();
+    out5[3] = s.total.load();
+    out5[4] = (int64_t)s.winErr.load();
+    return 1;
+}
+
+MC_API int mc_http_read_body(int id, char* buf, int cap) {
+    if (id < 1 || id > HTTP_MAX || !buf || cap <= 0) return 0;
+    HttpSlot& s = g_http[id - 1];
+    if (!s.used || s.state.load() == 0) return 0;
+    int n = std::min((int)s.body.size(), cap - 1);
+    if (n > 0) memcpy(buf, s.body.data(), (size_t)n);
+    buf[n] = 0;
+    return n;
+}
+
+MC_API int mc_http_read_etag(int id, char* buf, int cap) {
+    if (id < 1 || id > HTTP_MAX || !buf || cap <= 0) return 0;
+    HttpSlot& s = g_http[id - 1];
+    if (!s.used || s.state.load() == 0) return 0;
+    int n = std::min((int)s.etag.size(), cap - 1);
+    if (n > 0) memcpy(buf, s.etag.data(), (size_t)n);
+    buf[n] = 0;
+    return n;
+}
+
+MC_API int mc_http_read_sha256(int id, char* buf, int cap) {
+    if (id < 1 || id > HTTP_MAX || !buf || cap <= 0) return 0;
+    HttpSlot& s = g_http[id - 1];
+    if (!s.used || s.state.load() == 0) return 0;
+    int n = std::min((int)s.sha256.size(), cap - 1);
+    if (n > 0) memcpy(buf, s.sha256.data(), (size_t)n);
+    buf[n] = 0;
+    return n;
+}
+
+MC_API void mc_http_cancel(int id) {
+    if (id < 1 || id > HTTP_MAX) return;
+    HttpSlot& s = g_http[id - 1];
+    if (!s.used) return;
+    s.cancelled.store(true);
+    http_close_handles(&s);
+}
+
+MC_API void mc_http_close(int id) {
+    if (id < 1 || id > HTTP_MAX) return;
+    HttpSlot& s = g_http[id - 1];
+    s.cancelled.store(true);
+    http_close_handles(&s);
+    if (s.worker.joinable()) s.worker.join();
+    std::lock_guard<std::mutex> lk(g_httpMu);
+    s.body.clear();
+    s.etag.clear();
+    s.sha256.clear();
+    s.used = false;
+}
+
+MC_API int mc_proc_start_detached(const char* exe_utf8, int exe_len,
+                                  const char* args_utf8, int args_len,
+                                  const char* cwd_utf8, int cwd_len, int elevate) {
+    if (!exe_utf8 || exe_len <= 0) return 0;
+    std::wstring wexe = mc_w(exe_utf8, exe_len);
+    std::wstring wargs = (args_utf8 && args_len > 0) ? mc_w(args_utf8, args_len) : std::wstring();
+    std::wstring wcwd = (cwd_utf8 && cwd_len > 0) ? mc_w(cwd_utf8, cwd_len) : std::wstring();
+    if (elevate != 0) {
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.lpVerb = L"runas";
+        sei.lpFile = wexe.c_str();
+        sei.lpParameters = wargs.empty() ? nullptr : wargs.c_str();
+        sei.lpDirectory = wcwd.empty() ? nullptr : wcwd.c_str();
+        sei.nShow = SW_HIDE;
+        return ShellExecuteExW(&sei) ? 1 : 0;
+    }
+    std::wstring wcmd = L"\"" + wexe + L"\"";
+    if (!wargs.empty()) {
+        wcmd += L" ";
+        wcmd += wargs;
+    }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    DWORD flags = CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB;
+    BOOL ok = CreateProcessW(wexe.c_str(), wcmd.data(), nullptr, nullptr, FALSE, flags,
+                             nullptr, wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+    if (!ok) {
+        flags = CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT;
+        ok = CreateProcessW(wexe.c_str(), wcmd.data(), nullptr, nullptr, FALSE, flags,
+                            nullptr, wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+    }
+    if (!ok) return 0;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
+MC_API int mc_get_pid(void) {
+    return (int)GetCurrentProcessId();
+}
+
+MC_API int64_t mc_unix_time(void) {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER ui{};
+    ui.LowPart = ft.dwLowDateTime;
+    ui.HighPart = ft.dwHighDateTime;
+    const uint64_t EPOCH_DIFF = 116444736000000000ULL;
+    if (ui.QuadPart < EPOCH_DIFF) return 0;
+    return (int64_t)((ui.QuadPart - EPOCH_DIFF) / 10000000ULL);
+}
+
+MC_API int mc_fs_local_data_dir(char* out, int cap) {
+    wchar_t buf[1024];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, 1024);
+    std::wstring dir = (n > 0 && n < 1024) ? std::wstring(buf, n) : std::wstring(L".");
+    dir += L"\\moJoJo";
+    mkdirs_w(dir);
+    fs_put_utf8(dir, out, cap);
+    return 1;
+}
+
+MC_API int mc_is_msi_install(void) {
+    wchar_t regDir[2048]{};
+    DWORD size = sizeof(regDir);
+    DWORD type = 0;
+    LSTATUS st = RegGetValueW(HKEY_CURRENT_USER, L"Software\\ZHEEZL\\moJoJo", L"InstallDir",
+                              RRF_RT_REG_SZ, &type, regDir, &size);
+    if (st != ERROR_SUCCESS || regDir[0] == 0) return 0;
+    std::wstring installed(regDir);
+    while (!installed.empty() && (installed.back() == L'\\' || installed.back() == L'/')) installed.pop_back();
+    std::wstring cur = module_dir();
+    while (!cur.empty() && (cur.back() == L'\\' || cur.back() == L'/')) cur.pop_back();
+    return _wcsicmp(installed.c_str(), cur.c_str()) == 0 ? 1 : 0;
 }

@@ -295,4 +295,11 @@ def main() raises:
     var expected_ren = "var bar = 1\n# foo comment\nvar s = \"foo string\"\nvar t = '''foo triple'''\nprint(bar)\n"
     assert_true(after == expected_ren, "rename_in_project skipped # comments, quotes, and triple quotes")
 
+    var local_text = "def f(bar: Int):\n    print(bar)\n\ndef g():\n    var bar = 1\n    print(bar)\n"
+    _ = host.fs_write(ren_f, after + local_text)
+    var preview = count_rename_in_project(ren_dir, "bar")
+    assert_true(preview[0] == 2, "project preview skips parameter and local variable")
+    assert_true(rename_in_project(ren_dir, "bar", "global_value") == 2, "apply matches preview")
+    assert_true(host.fs_read(ren_f) == expected_ren.replace("bar", "global_value") + local_text, "project rename preserves locals")
+
     print("ALL AUDIT REGRESSION TESTS PASSED!")

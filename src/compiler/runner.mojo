@@ -2,6 +2,7 @@
 
 from std.collections import List
 from src.platform import host
+from src.core.util import substr
 
 comptime JOB_NONE = 0
 comptime JOB_RUN_FILE = 1
@@ -11,6 +12,10 @@ comptime JOB_CLONE = 4
 comptime JOB_EMIT = 5
 comptime JOB_INSTALL_SDK = 6
 comptime JOB_GIT_OP = 7
+comptime JOB_CHECK = 8
+comptime JOB_TEST = 9
+comptime JOB_DEBUG_BUILD = 10
+comptime JOB_DEBUG = 11
 
 
 @fieldwise_init
@@ -22,7 +27,7 @@ struct Job(Movable, Copyable, ImplicitlyCopyable):
     var running: Bool
     var done: Bool
     var exit_code: Int
-    var zeros: Int
+    var started_ms: Int
     var cmdline: String
     var cwd: String
 
@@ -35,7 +40,7 @@ def start_job(kind: Int, label: String, cmdline: String, cwd: String) -> Job:
     var id = host.proc_start(cmdline, cwd)
     if id <= 0:
         return Job(0, kind, label, "[moJoJo] failed to start process\n", False, True, -1, 0, cmdline, cwd)
-    return Job(id, kind, label, "", True, False, 0, 0, cmdline, cwd)
+    return Job(id, kind, label, "", True, False, 0, host.time_ms(), cmdline, cwd)
 
 
 def start_job_direct(kind: Int, label: String, exe: String, args: String, cwd: String) -> Job:
@@ -43,39 +48,45 @@ def start_job_direct(kind: Int, label: String, exe: String, args: String, cwd: S
     var disp = quote(exe) + (" " + args if args.byte_length() > 0 else "")
     if id <= 0:
         return Job(0, kind, label, "[moJoJo] failed to start process: " + exe + "\n", False, True, -1, 0, disp, cwd)
-    return Job(id, kind, label, "", True, False, 0, 0, disp, cwd)
+    return Job(id, kind, label, "", True, False, 0, host.time_ms(), disp, cwd)
 
 
 def poll_job(mut job: Job) -> Bool:
     # Returns True when the job just finished (done becomes True this poll).
     if job.done:
         return False
-    var was_done = job.done
-    var buf = List[Byte](length=16384, fill=0)
-    var got = 0
-    while True:
+    # Check exit first, then drain the last bytes before closing the pipe.
+    # Bound each turn so a continuous writer cannot starve window messages.
+    var exited = host.proc_running(job.id) <= 0
+    var buf = List[Byte](length=65536, fill=0)
+    for _ in range(4):
         var n = host.proc_read(job.id, buf)
         if n <= 0:
+            if exited:
+                job.running = False
+                job.exit_code = host.proc_exit_code(job.id)
+                if job.exit_code == -1 and job.output.byte_length() == 0:
+                    job.output = "[moJoJo] failed to start process: " + job.cmdline + "\n"
+                host.proc_close(job.id)
+                job.id = 0
+                job.done = True
+                return True
             break
-        got += n
         job.output += String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
-    if job.running:
-        var alive = host.proc_running(job.id)
-        if alive <= 0:
-            job.running = False
-            job.exit_code = host.proc_exit_code(job.id)
-            job.zeros = 0
-    else:
-        if got > 0:
-            job.zeros = 0
-        else:
-            job.zeros += 1
-        if job.zeros >= 4:
-            host.proc_close(job.id)
-            job.id = 0
-            job.done = True
-            return not was_done
+        if job.kind == JOB_RUN_FILE or job.kind == JOB_RUN_EXE or job.kind == JOB_TEST:
+            trim_console(job)
     return False
+
+
+def trim_console(mut job: Job):
+    # The Run panel formats the scrollback on each redraw.
+    var end = job.output.byte_length()
+    if end > 262144:
+        var start = end - 196608
+        while start < end and (Int(job.output.unsafe_ptr()[unsafe_offset=start]) & 192) == 128:
+            start += 1
+        var tail = substr(job.output, start, end)
+        job.output = "[moJoJo] ...\n" + tail
 
 
 def kill_job(mut job: Job) -> None:
@@ -88,12 +99,12 @@ def quote(s: String) -> String:
     return "\"" + s + "\""
 
 
-def run_file_command(sdk_cmd: String, file_path: String) -> String:
+def run_file_command(sdk_cmd: String, file_path: String, release: Bool = False) -> String:
     # JSON diagnostics: the parser reads file/line/column/message from them.
     # The flag must come BEFORE the file: after it, mojo run passes it to the
     # program as an argument.
     return (
-        "chcp 65001>nul & " + quote(sdk_cmd) + " run --diagnostic-format json "
+        "chcp 65001>nul & " + quote(sdk_cmd) + " run " + ("-O3" if release else "-O0") + " --diagnostic-format json "
         + quote(file_path)
     )
 
@@ -110,11 +121,10 @@ def build_command(sdk_cmd: String, file_path: String, out_exe: String, release: 
     return cmd
 
 
-def check_command(sdk_cmd: String, file_path: String) -> String:
-    # Compile-only check used for live diagnostics (no executable written).
+def debug_build_command(sdk_cmd: String, file_path: String, out_exe: String) -> String:
     return (
         "chcp 65001>nul & " + quote(sdk_cmd) + " build " + quote(file_path)
-        + " --emit llvm --diagnostic-format json -o " + quote(file_path + ".check.ll")
+        + " -o " + quote(out_exe) + " --diagnostic-format json -O0 -g2 -Xlinker /DEBUG"
     )
 
 

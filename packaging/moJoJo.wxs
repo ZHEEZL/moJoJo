@@ -1,11 +1,28 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?ifndef DisplayVersion?>
+    <?define DisplayVersion="$(Version)"?>
+  <?endif?>
   <Package Name="moJoJo" Manufacturer="ZHEEZL" Version="$(Version)" Scope="perUser"
            InstallerVersion="500" UpgradeCode="2203A0F6-6313-4077-A571-DCB6A62D8832">
     <MajorUpgrade DowngradeErrorMessage="A newer version of moJoJo is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="MoJoJo.ico" SourceFile="$(Payload)\mojojo.ico"/>
     <Property Id="ARPPRODUCTICON" Value="MoJoJo.ico"/>
+    <Property Id="ARPCOMMENTS" Value="moJoJo $(DisplayVersion)"/>
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/ZHEEZL/moJoJo"/>
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="LastInstallDir" Root="HKCU" Key="Software\ZHEEZL\moJoJo" Name="InstallDir" Type="raw" Bitness="always64"/>
+    </Property>
+    <Property Id="HAD_DESKTOP">
+      <RegistrySearch Id="LastDesktop" Root="HKCU" Key="Software\ZHEEZL\moJoJo" Name="Desktop" Type="raw" Bitness="always64"/>
+    </Property>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="0686BA39-CF15-4093-A9DC-77F340BA7B4E"
+                 Condition='CREATE_DESKTOP="1" OR (NOT CREATE_DESKTOP AND HAD_DESKTOP)'>
+        <Shortcut Id="DesktopLink" Name="moJoJo" Target="[INSTALLFOLDER]moJoJo.exe" WorkingDirectory="INSTALLFOLDER"/>
+        <RegistryValue Root="HKCU" Key="Software\ZHEEZL\moJoJo" Name="Desktop" Value="yes" Type="string" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder"/>
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
@@ -49,6 +66,7 @@
     </StandardDirectory>
     <Feature Id="Main" Title="moJoJo" Level="1">
       <ComponentRef Id="Editor"/>
+      <ComponentRef Id="DesktopShortcut"/>
       <ComponentRef Id="Fonts"/>
     </Feature>
   </Package>

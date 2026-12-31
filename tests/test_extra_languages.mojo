@@ -1,6 +1,9 @@
 """Syntax dispatch and UTF-8 token spans for JavaScript, TypeScript and SQL."""
 
-from src.core.util import substr
+from std.collections import List
+from src.core.util import substr, str_find
+from src.editor.selection import SelectionRange, SelectionFrame, SelectionHistory
+from src.editor.multicursor import Occurrences
 from src.editor.commands import line_comment, parse_location
 from src.editor.lexer import (
     LexResult, language_name, lex_for_file, ST_COMMENT, ST_DECORATOR, ST_FUNC,
@@ -22,7 +25,95 @@ def expect_token(text: String, result: LexResult, token: String, style: Int) rai
     raise Error("Missing token: " + token + " (style " + String(style) + ")")
 
 
+def selection_steps(text: String, path: String, anchor: Int, caret: Int) -> List[SelectionRange]:
+    var one = SelectionHistory()
+    var spans: List[SelectionRange] = [SelectionRange(anchor, caret)]
+    one.begin(text, path, SelectionFrame(spans^, 0))
+    return one.chains[0].copy()
+
+
+def test_selection() raises:
+    var text = "def f():\r\n    var answer = math.calc(x, nested(42), \")\")\r\n    return answer\r\n\r\ndef g(): ...\r\n"
+    var pos = str_find(text, "42") + 1
+    var history = SelectionHistory()
+    var initial: List[SelectionRange] = [SelectionRange(pos, pos)]
+    history.begin(text, "main.mojo", SelectionFrame(initial^, 0))
+    var expected: List[String] = ["42", "(42)", "nested(42)", "x, nested(42), \")\"", "(x, nested(42), \")\")", "math.calc(x, nested(42), \")\")"]
+    for token in expected:
+        history.move(False)
+        var step = history.current.ranges[0]
+        check(substr(text, step.anchor, step.caret) == token, "expand to " + token)
+    for _ in range(len(expected)):
+        history.move(True)
+    check(history.current.ranges[0].anchor == pos and history.current.ranges[0].caret == pos, "shrink to original caret")
+    var last = len(history.chains[0]) - 1
+    check(history.chains[0][last].caret == text.byte_length(), "expand to document")
+    check(history.chains[0][last - 1].caret == str_find(text, "\r\n\r\n") + 2, "expand to enclosing function")
+    var utf = "print(\"привет мир\") # (ignored)"
+    var start = str_find(utf, "мир")
+    var spans = selection_steps(utf, "test.mojo", start, start)
+    check(substr(utf, spans[1].anchor, spans[1].caret) == "мир", "Unicode word")
+    check(substr(utf, spans[2].anchor, spans[2].caret) == "привет мир", "string contents")
+    check(substr(utf, spans[3].anchor, spans[3].caret) == "\"привет мир\"", "string quotes")
+    var reversed = selection_steps(utf, "test.mojo", start + 6, start)
+    check(reversed[0].caret == start and reversed[0].anchor == start + 6, "reverse selection")
+    check(len(selection_steps("", "x.mojo", 0, 0)) == 1, "empty document")
+    print("PASS: expand/shrink selection, nested calls, Unicode, CRLF and strings")
+
+    var args = "call(alpha, beta)\r\n"
+    var original: List[SelectionRange] = [SelectionRange(13, 13), SelectionRange(6, 5)]
+    var frame = SelectionFrame(original^, 0)
+    history.begin(args, "test.mojo", frame)
+    history.move(False)
+    var first = history.current.copy()
+    check(len(first.ranges) == 2 and first.primary == 1, "unsorted carets retain their primary")
+    check(first.ranges[0].anchor == 10 and first.ranges[0].caret == 5, "backward selection stays reversed")
+    check(first.ranges[1].anchor == 12 and first.ranges[1].caret == 16, "independent second word")
+    history.move(False)
+    check(len(history.current.ranges) == 1 and history.current.primary == 0, "shared argument list coalesces")
+    check(history.current.ranges[0].anchor == 5 and history.current.ranges[0].caret == 16, "merged argument list")
+    history.move(True)
+    check(history.current.matches(first), "shrink restores two words")
+    history.move(True)
+    check(history.current.matches(frame), "shrink restores original order and direction")
+    var many = List[SelectionRange]()
+    var lines = String()
+    for _ in range(500):
+        many.append(SelectionRange(lines.byte_length(), lines.byte_length()))
+        lines += "abcd()\n"
+    history.begin(lines, "many.mojo", SelectionFrame(many^, 211))
+    history.move(False)
+    check(len(history.current.ranges) == 500 and history.current.primary == 211, "500 independent words")
+    history.move(False)
+    history.move(False)
+    check(len(history.current.ranges) == 500, "adjacent line selections stay separate")
+    print("PASS: multi-caret expansion, merges, reverse selections and primary restoration")
+
+
+def test_occurrences() raises:
+    var text = "имя имя_2 предимя имя() Имя"
+    var last = str_find(text, "имя()")
+    var ru = Occurrences(text, last + 2, last + 2)
+    check(ru.needle == "имя" and ru.next_match(text) == 0, "Cyrillic word wraps to first match")
+    check(ru.next_match(text) == -1, "ignore substrings and different case")
+    var part = Occurrences("Point Pointed", 1, 4)
+    check(part.next_match("Point Pointed") == 7, "explicit partial word selection")
+    var overlap = Occurrences("aaaaa", 1, 4)
+    check(overlap.next_match("aaaaa") == -1, "skip overlapping matches")
+    var large = String()
+    for _ in range(300):
+        large += "v "
+    var all = Occurrences(large, 0, 0)
+    var hits = 1
+    while all.next_match(large) >= 0:
+        hits += 1
+    check(hits == 300, "no 200-occurrence limit")
+    print("PASS: Unicode occurrence selection, wrapping, whole words, overlap and 300 matches")
+
+
 def main() raises:
+    test_occurrences()
+    test_selection()
     check(language_name("") == "Mojo", "untitled language")
     check(language_name("main.🔥") == "Mojo", "fire extension")
     check(language_name("test.pyi") == "Python", "Python stubs")

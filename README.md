@@ -21,9 +21,9 @@
 
 ## Language and editor support
 
-**Русский интерфейс** можно включить на стартовом экране или в верхней части окна настроек (`Ctrl+Alt+S`). Для быстрого переключения нажмите `Ctrl+E`, введите **язык** и выберите команду. Выбор сохраняется сразу. Команды можно искать по-русски и по-английски.
+**Русский интерфейс** можно включить на стартовом экране или в верхней части окна настроек (`Ctrl+Alt+S`). Для быстрого переключения нажмите `Ctrl+Shift+A`, введите **язык** и выберите команду. Выбор сохраняется сразу. Команды можно искать по-русски и по-английски.
 
-Choose **English** or **Русский** on the welcome screen or in the Settings header. The initial language follows the Windows display language for Russian and defaults to English otherwise. The choice takes effect immediately and is stored in `%APPDATA%\moJoJo\settings.cfg` as `language=en` or `language=ru`. Press `Ctrl+E` and search for **language** to switch from the keyboard. Try **Save File** or **Сохранить файл** with either language selected. Source code, file names, plugin content and output from external tools keep their original text.
+Choose **English** or **Русский** on the welcome screen or in the Settings header. The initial language follows the Windows display language for Russian and defaults to English otherwise. The choice takes effect immediately and is stored in `%APPDATA%\moJoJo\settings.cfg` as `language=en` or `language=ru`. Press `Ctrl+Shift+A` and search for **language** to switch from the keyboard. Try **Save File** or **Сохранить файл** with either language selected. Source code, file names, plugin content and output from external tools keep their original text.
 
 The editor shows the detected language in the status bar when space permits. It highlights JavaScript, TypeScript and SQL in addition to the existing Mojo, Python, C-family, Markdown, JSON and configuration file modes. JSX and TSX use the corresponding script lexer. Build, run and formatting commands target Mojo.
 
@@ -38,7 +38,7 @@ The editor shows the detected language in the status bar when space permits. It 
 - **Smart Mojo Editor & Context-Aware Code Intelligence**
   - **Live Autocomplete with Quick-Doc Previews**: context-aware suggestions for `from` / `import`, `from <pkg> import`, imported modules (`import std.os` → `std.os.` / `os.`), `self.` struct members, and locally type-inferred builtin methods (`String`, `List`, `Dict`, `Set`, `Optional`, `Path`, `Python`, `UnsafePointer`, `DType`, etc.).
   - **PyCharm Smart Editing**: smart `Enter` auto-indent after `:`/`(`/ `[`/`{`, automatic dedent on `else:`/`elif:`/`except:`/`finally:` and after `return`/`break`/`continue`, smart bracket/quote pairing & Smart Overtype, `Ctrl+Z`/`Ctrl+Y`/`Ctrl+Shift+Z` with instant re-highlighting, dark themed right-click editor context menu, Code Vision usage counts, clickable Run gutter arrow on `main()`, occurrence highlighting, and `Alt+Up`/`Alt+Down` line movement.
-  - **Safe File & Refactoring Operations**: atomic file writes (`temp` + `FlushFileBuffers` + `MoveFileExW`), external disk modification conflict prompt on `Ctrl+S`, UTF-16 & NUL-byte binary file protection, lossless 2-space/4-space whitespace formatter (`Ctrl+Alt+L`), and code-only `F2` Rename with preview confirmation (skipping strings and `#` comments).
+  - **Safe File & Refactoring Operations**: atomic file writes (`temp` + `FlushFileBuffers` + `MoveFileExW`), external disk modification conflict prompt on `Ctrl+S`, UTF-16 & NUL-byte binary file protection, lossless 2-space/4-space whitespace formatter (`Ctrl+Alt+L`), and `F2` Rename with one-step local undo or confirmation before project-wide edits.
 - **PyCharm Commit Sidebar & 3-Pane Git Log**
   - Left **Commit** sidebar with per-file checkboxes (preserved across refreshes), inline commit message box, Amend toggle, Diff preview, and Rollback.
   - Bottom 3-pane **Git Log** (Branches tree, Commit graph + refs/author/date table, and Changed Files pane).
@@ -47,6 +47,12 @@ The editor shows the detected language in the status bar when space permits. It 
   - Searchable Settings (`Ctrl+Alt+S` / `Ctrl+,`) with **Appearance**, **Keymap**, **Editor › General / Font**, **Plugins (Marketplace & Installed)**, **Mojo Interpreter**, **Terminal**, and **Git**.
   - Built-in **Plugin Marketplace** + disk-backed plugins (`%APPDATA%\moJoJo\plugins\` and `<project>\.mojojo\plugins\`). Project-local plugins cannot override built-in/user plugin IDs and require explicit confirmation before executing shell commands.
 - **Integrated Toolchain & Developer Workflow**
+  - **Settings → Keymap** lists 108 keyboard entries. Search in English or Russian, or press Ctrl+Shift+F on this page and type a shortcut to find its current owner. Select a row, press a new combination and confirm with Enter. Check any conflict before choosing Reassign. Aliases such as F5 and Shift+F10 are editable separately.
+  - Apply or OK saves changes to `%APPDATA%\moJoJo\keymap.cfg`. Cancel drops unapplied changes. Export writes a copy of the draft, and Import loads a moJoJo profile for review before applying. Use Reset to restore a single binding or Reset All for the Windows defaults.
+  - Settings → Editor → Font lists installed fonts, supports search and previews the selected family and size before applying.
+  - Live Mojo diagnostics check the active buffer after one second of inactivity using a temporary copy and the detected SDK. The check does not run the program or save edits. Built-in hover and completion descriptions follow the UI language.
+  - Click a compiler diagnostic in Run to jump to its source. Use Settings → Mojo Interpreter → Raw output to inspect the original command and compiler JSON.
+  - F5 runs with `-O0` by default and `-O3` in Release. The Run panel shows elapsed time and keeps the latest 192–256 KiB of program output. F9 stops the process.
   - Asynchronous `mojo run` / `mojo build` (Debug `-O0 -g1` & Release `-O3`) with live JSON compiler diagnostics & quick fixes.
   - Built-in **LLVM IR / Assembly (ASM)** compiler inspector.
   - Integrated **Windows ConPTY Terminal** (PowerShell & `cmd.exe`).
@@ -95,11 +101,11 @@ The editor shows the detected language in the status bar when space permits. It 
 ## Quick Start
 
 ### 1. Releases
-For Windows x64, download the **Setup-x64.msi** installer from [the latest release](https://github.com/ZHEEZL/moJoJo/releases/latest) and launch **moJoJo** from Start. It installs under your user profile and leaves projects and preferences intact on uninstall. The Mojo SDK is installed separately.
+Download [moJoJoSetup.exe](https://github.com/ZHEEZL/moJoJo/releases/latest/download/moJoJoSetup.exe) for Windows x64. Close the installed IDE before upgrading. The wizard installs for the current user and offers an optional desktop shortcut. Projects and settings survive uninstall.
 
-Check [**GitHub Releases**](https://github.com/ZHEEZL/moJoJo/releases):
-- Full portable IDE archive: `moJoJo-<version>-win-x64.zip` (contains `moJoJo.exe`, `mojojo_host.dll`, `Scintilla.dll`, runtime DLLs, and bundled JetBrains Mono fonts).
-- Note: automated GitHub Actions builds on `windows-latest` attach only `mojojo-host-<version>-win-x64.zip` (the native C++ host DLL + Scintilla) unless the `MOJO_SDK_URL` repository secret points to a native Windows x64 Mojo SDK archive, or a maintainer uploads the full `moJoJo-<version>-win-x64.zip` package directly to the release.
+[Скачать установщик для Windows x64](https://github.com/ZHEEZL/moJoJo/releases/latest/download/moJoJoSetup.exe). Перед обновлением закройте установленную IDE. Мастер поддерживает русский и английский языки.
+
+[GitHub Releases](https://github.com/ZHEEZL/moJoJo/releases/latest) also includes a standalone MSI, a portable ZIP and SHA-256 checksums. The packages are unsigned. Install the [Windows Mojo SDK](https://github.com/ZHEEZL/mojo/releases/tag/windows-v1.4.10) separately to compile and run programs.
 
 ### 2. Build from Source (Windows x64)
 Requirements:
@@ -119,10 +125,15 @@ Requirements:
 # Verify the Scintilla constants against Scintilla.h
 powershell -ExecutionPolicy Bypass -File scripts\verify_scintilla_consts.ps1
 
-# Package portable ZIP + SHA256SUMS.txt into build\release\
-.\scripts\package_release.ps1 -Version 1.1.0
-# Build the per-user MSI from that same directory with WiX Toolset 5
-.\scripts\build_installer.ps1 -Version 1.1.0
+# Builds use YYYY.MM.N naming (4-digit year, 2-digit month, 1-based sequence within the month).
+# Print current version, or advance it for the current month:
+.\scripts\version.ps1
+.\scripts\version.ps1 -Bump
+
+# Package portable ZIP + SHA256SUMS.txt into build\release\ (defaults to current version; pass -Version 2026.12.1 or -Next to override)
+.\scripts\package_release.ps1
+# Build the per-user MSI and EXE wizard with WiX Toolset 5 and .NET Framework 4.8
+.\scripts\build_installer.ps1
 ```
 
 ---
@@ -158,25 +169,103 @@ Supported `kind` values:
 
 ---
 
+## Editor tabs and split views
+
+Open Find Action with `Ctrl+Shift+A` and choose **Split Right** or **Split Down**. Both views initially show the same document. Edit from either side or open another file in the focused pane. Drag the divider to resize the panes. Click the other editor or use **Go to Next Splitter** to change focus. **Unsplit** returns to one pane and keeps the files open.
+
+Use `Alt+J` to add the next occurrence to a selection, `Alt+Shift+J` to remove one, or `Ctrl+Alt+Shift+J` to select occurrences throughout a file. Press `Ctrl+W` to expand each selection through words, arguments, calls and surrounding blocks. When ranges overlap they merge. `Ctrl+Shift+W` reverses the steps and restores the original carets. Rectangular selections are excluded.
+
+With several matches selected, use `F3` to skip the current match or `Shift+F3` to return to the previous one. `Esc` keeps the primary caret. To place carets manually, `Alt+click` to add or remove a caret and `Alt+drag` to select another range. Press Ctrl twice and hold it on the second press while using Up or Down to clone a caret. `Alt+Shift+G` puts a caret at each selected line end. The occurrence and line-end commands support up to 1,000 carets.
+
+`Alt+Shift+Insert` toggles column selection in the current editor. Hold Shift and use the arrows, or drag a rectangle. Typing beyond a short line fills the gap with spaces. Click the Column indicator in the status bar to exit. This mode resets when you close the tab.
+
+Each open document retains its own undo history while you switch tabs. Reopening a project restores up to 24 file tabs, pins, the focused pane and the divider position. Saved files with matching modification times and lengths also restore selections, scroll offsets and folded lines. Undo history lasts only while a document remains open.
+
+## Debugging Mojo on Windows x64
+
+Open a saved Mojo entry point and click the narrow gutter next to the code or press `Ctrl+F8` on an executable statement. Choose **Run → Debug Current File** (`Shift+F9`). The IDE builds a temporary executable and PDB with `-O0 -g2 -Xlinker /DEBUG` and launches it through Windows DbgEng. The configured SDK must support this build. Breakpoints bind to matching source paths and lines. You can add, remove or mute them while the program is running or paused. Restart the session to compile changes to the source.
+
+Right-click the gutter to edit a breakpoint or press `Ctrl+Shift+F8` to manage the project’s breakpoints. Check **Remove once hit** to remove a breakpoint the first time its condition succeeds. Use **Suspend** to pause, or clear it to log and continue. Shift-click the breakpoint gutter to create a logpoint directly. With a supported expression selected, the log includes its value. The two buttons after the watch control open the breakpoint manager and mute all breakpoints. Muting leaves individual settings intact. While editing outside a debug session, breakpoints follow their lines when you insert or remove lines above them.
+
+Conditions such as `i % 2 == 0 and total >= 10` read scalar locals. They support integer arithmetic, comparisons, parentheses and `and`, `or`, `not`. A nonzero result counts as true. An unavailable operand pauses execution and shows an error. Log expressions use the same evaluator. Calls and assignments are unsupported. Each hit needs a debugger event, so conditional breakpoints and logpoints can slow a tight loop.
+
+When execution pauses, click a stack frame to open its source and inspect its locals. Step over with `F8`, into with `F7`, out with `Shift+F8`, resume with `F9` or stop with `Ctrl+F2`. Click a local to pin it, or select an expression in the editor and press `Alt+F8`. Click a pinned watch to remove it. Breakpoints and watches persist per project.
+
+Watches read scalar locals and support integer addition, subtraction, multiplication and parentheses. A question mark indicates an unavailable value or unsupported expression. The highlighted instruction has yet to run. The compiler can expose uninitialized locals and internal stack frames. Click **Console** in the Debug panel to view standard output and errors in Run. Debug sessions use a closed input stream.
+
+## Running Mojo tests
+
+Use **Run → Run Mojo Tests** or search for **Run Mojo Tests** in Find Action. Click the gutter arrow by a top-level `test_*` function for a single test. moJoJo saves the target file and runs the configured Mojo SDK with `mojo run`. For automatic discovery of a suite entry point, create the `TestSuite` or call `TestSuite.discover_tests` and invoke `.run()` directly inside `main`. Standard `std.testing.TestSuite` programs can use `--only` and `--skip` in the test configuration. For a file without a suite entry point, moJoJo creates a temporary runner that imports the discovered functions. The file must have an importable module name. Discovery currently targets single-line declarations of top-level functions taking no arguments.
+
+Choose **Run → Run All Project Tests** or press `Ctrl+Shift+A` and search for that action. To limit discovery, right-click a folder in Project and choose **Run Tests in Folder**. moJoJo saves open, modified Mojo files in the selected scope, then scans the folder recursively. Discovery skips dot-prefixed entries, `build`, `node_modules`, `__pycache__`, Windows reparse points, binary files and sources larger than 2 MiB. Suites run one file at a time. A compiler error appears as a separate failure and the next file still runs.
+
+The Run window groups project results by relative file path. Click a group to collapse it or use its arrow to run the entire file. The Run window lists results and milliseconds. Click a failed row or its source link to jump to the assertion. A test with no reported assertion location opens at its declaration. **Failed Only** filters the list. **Rerun Failed** retries failures in their original files, even when other files contain functions with identical names. If compilation failed, it retries that file's original command. Click the arrow on a result to run just that test. **Test output** shows the full console within the Run window scrollback limit. The SDK reports unselected tests as skipped. Press `F9` to stop discovery, the current run and any queued files.
+
+### Test history and comparison
+
+Use **Run → Show Test History**, the clock in the Run window or `Ctrl+Shift+A` to open a saved report. The newest run appears first. A report automatically compares with the previous run of the same file, set of files or folder. Use **Compare with...** to choose a different baseline. **Changes Only** isolates new failures and fixes. A comparison counts only unique file and test name pairs executed in both runs. Skipped tests do not count as fixes. Click a result to open its recorded line in the current source. **Back to current results** restores the live panel.
+
+moJoJo keeps the last ten completed reports per project under `%APPDATA%\moJoJo\test-history`. They contain paths, names, source locations, timing and failure details, which can include printed values. Reports omit source files, command lines and full console output. Cancelled runs and reports larger than 512 KiB are not saved. Use **Clear Test History...** in the history menu to remove this project's saved reports.
+
+## Finding and replacing text
+
+`Ctrl+F` fills the search field with the selected text or the word under the caret. Use `Alt+C` for case, `Alt+W` for whole words and `Alt+X` for regular expressions. Press `Ctrl+Alt+Shift+J` or click **Select All** to turn the matches into editable selections. `Ctrl+R` opens Replace. The earlier `Ctrl+H` shortcut also works. The **Replace All** button replaces matches in one undo step.
+
+Select a block spanning multiple lines before opening Find or Replace to limit the search to that block. Use **In Selection** or `Alt+S` to toggle the original range, including a single-line selection. The blue range follows edits. The match counter, navigation, **Select All** and replacements use that same range. Switch tabs or close Find to release it.
+
+Press `Alt+Down` in either field for older values and `Alt+Up` for newer ones, including your unfinished draft. Each field keeps its last 30 distinct nonempty values up to 4096 bytes for the current session.
+
+With regex enabled, use parentheses for numbered groups. For example, search for `item[.]([xy])` and replace with `point.$1` to change `item.x` to `point.x`. Use `$0` for the whole match, `$1` through `$9` for groups, and `$$` for a dollar sign. Short replacements show a preview. Referencing a missing numbered group disables both replacement buttons. Patterns use Scintilla's built-in regex syntax with POSIX parentheses. Named captures and multi-line patterns are unsupported.
+
+## Finding references in Mojo
+
+Press **Ctrl+B** to go to a declaration, **Ctrl+Shift+I** for a preview, or **Alt+F7** to list references. For local variables, loop targets and parameters, moJoJo follows the binding in the active buffer, even in an untitled tab. It distinguishes shadowed names in nested blocks and sibling functions. The caret highlight, completion list and quick member checks use the same visibility rules.
+
+**Shift+F6** or **F2** renames a local declaration and its references in one undo step. The dialog reports conflicts before changing the editor. Save the file to persist the edit. Renaming a parameter updates only the function itself. Review named arguments at call sites separately.
+
+For explicit project imports, moJoJo follows the source module, including multiline imports and aliases such as `from geometry import Point as Vec` and `import geometry as g`. Use Ctrl+B on `Vec` or `g.Point` to open the declaration. Rename an explicit alias to update its uses in the current editor without changing the exported type.
+
+Project Find Usages reads edited tabs before their saved files. It lists individual occurrences, including multiple calls on one line. Code Vision and project search count imports and skip local bindings, declaration names, strings and comments. Project rename previews the number of replacements and writes matching files on disk after confirmation.
+
+The analyzer uses tokens and indentation. When the source module cannot be determined, project search and rename fall back to spelling. Wildcard imports, re-exports, overloads and unrelated members with the same name can produce incomplete or unrelated results. Code Vision indexes up to 400 files and 4,000 declarations. Project Find Usages searches up to 4,000 Mojo files and displays up to 500 matches. Both skip files larger than 2 MiB for project reference counts.
+
 ## Keyboard Shortcuts
+
+Press Shift twice to see recent files in the current project session. Tab and Shift+Tab move between All, Types, Files, Symbols, Actions and Text. Use `main.mojo:12:8` to jump to a line and column, or `/font` and `/шрифт` to open the font settings. Text search checks open buffers before indexed files and shows up to 100 matching lines. Search Everywhere skips binary files and disk files over 2 MiB. For case-sensitive queries, whole words or masks, use Find in Files.
+
+For an interactive Windows check after building, run `.\scripts\test_navigation_ui.ps1` in PowerShell 7. It brings a separate moJoJo window to the foreground and sends keystrokes to a sample project under `build/` with its own profile. Run the same script with `-EditorOnly` for split editing and workspace restoration, `-CaretsOnly` for keyboard and mouse multi-caret editing, `-FindOnly` for the in-file search bar, `-KeymapOnly` for keyboard settings and profile transfers, `-ScopesOnly` for local visibility and refactoring, `-ImportsOnly` for aliases and duplicate type names across modules, `-TestsOnly` to execute a real Mojo test suite and repeat its failures, or `-ProjectTestsOnly` for multi-file discovery, navigation, retries and cancellation. Use `-HistoryOnly` to check saved reports, comparison and restart. Use `-DebugOnly` for a real source debugging session with a PDB-capable Windows Mojo SDK. Use `-BreakpointsOnly` to exercise conditions, logpoints, one-shot breakpoints and live updates. All three test runner checks require a configured SDK with `std.testing.TestSuite`.
 
 | Action | Shortcut |
 | --- | --- |
-| Search Everywhere / Command Palette | `Ctrl+E` / `Ctrl+Shift+A` |
+| Search Everywhere / Find Action | `Shift` twice / `Ctrl+Shift+A` |
+| Go to Type / File / Symbol | `Ctrl+N` / `Ctrl+Shift+N` / `Ctrl+Alt+Shift+N` |
+| New File / Recent Files | `Ctrl+Alt+Insert` / `Ctrl+E` |
+| Project / Commit / Structure | `Alt+1` / `Alt+0` / `Alt+7` |
+| Find / Run / Problems / Git / Terminal | `Alt+3` / `Alt+4` / `Alt+6` / `Alt+9` / `Alt+F12` |
+| Hide active tool window / Hide or restore all | `Shift+Esc` / `Ctrl+Shift+F12` or double-click an editor tab |
 | Settings | `Ctrl+Alt+S` / `Ctrl+,` |
 | Run Current File / Stop | `F5` / `F9` |
-| Build Executable / Run Built EXE | `Ctrl+B` / `F6` |
+| View Breakpoints | `Ctrl+Shift+F8` |
+| Toggle Line Breakpoint / Debug Current File | `Ctrl+F8` / `Shift+F9` |
+| Step Over / Into / Out | `F8` / `F7` / `Shift+F8` |
+| Resume while paused / Stop | `F9` / `Ctrl+F2` |
+| Toggle Watch | `Alt+F8` |
+| Build Executable / Run Built EXE | `Ctrl+F9` / `F6` |
 | Code Completion | `Ctrl+Space` |
-| Quick Documentation | `Ctrl+K` (or mouse hover) |
-| Go to Declaration / Find Usages | `F12` / `Shift+F12` |
-| Rename Symbol (code-only, with preview) | `F2` |
+| Quick Documentation | `Ctrl+Q` (or mouse hover) |
+| Go to Declaration / Find Usages | `Ctrl+B` / `Alt+F7` (also `F12` / `Shift+F12`) |
+| Rename Symbol | `Shift+F6` / `F2` |
 | Reformat Code | `Ctrl+Alt+L` |
 | Context Actions / Quick Fix | `Alt+Enter` |
+| Select next / Unselect last / Select all occurrences | `Alt+J` / `Alt+Shift+J` / `Ctrl+Alt+Shift+J` |
+| Toggle column selection / Add carets at line ends | `Alt+Shift+Insert` / `Alt+Shift+G` |
+| Extend / Shrink Selection | `Ctrl+W` / `Ctrl+Shift+W` |
+| Close Tab / Reopen Closed Tab | `Ctrl+F4` / `Ctrl+Shift+T` |
 | Toggle Line Comment | `Ctrl+/` |
 | Move Line Up / Down | `Alt+Up` / `Alt+Down` |
 | Duplicate / Delete Line | `Ctrl+D` / `Ctrl+Shift+K` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) |
-| Find / Replace / Find in Files | `Ctrl+F` / `Ctrl+H` / `Ctrl+Shift+F` |
+| Find / Replace / Find in Files | `Ctrl+F` / `Ctrl+R` / `Ctrl+Shift+F` |
 | Go to Line or Line:Column / Toggle Bottom Panel | `Ctrl+G` / `Ctrl+J` |
 
 ---
@@ -207,13 +296,13 @@ src/
 Two GitHub Actions workflows live in `.github/workflows/`:
 
 - **[`ci.yml`](.github/workflows/ci.yml)** — runs on every push/PR to `main` on `windows-latest`: verifies the Scintilla constants against upstream `Scintilla.h`, validates all PowerShell scripts, builds `mojojo_host.dll`, and additionally compiles `moJoJo.exe` if the `MOJO_SDK_URL` secret is configured.
-- **[`release.yml`](.github/workflows/release.yml)** — triggers on version tags (`v*`) or `workflow_dispatch`: builds `mojojo-host-<ver>-win-x64.zip` (or the full `moJoJo-<ver>-win-x64.zip` when `MOJO_SDK_URL` is configured) with `SHA256SUMS.txt` and publishes a GitHub Release.
+- **[`release.yml`](.github/workflows/release.yml)** builds the full IDE on Windows from a calendar version tag such as `v2026.12.2` or a manual run. It verifies the pinned SDK checksum, installs the EXE, compares the installation with the ZIP, tests the editor cursor and uninstalls the MSI before publishing.
 
 ---
 
 ## Known Limitations
 
-- **Debugger breakpoints / step-through** are not yet wired (planned for a future release).
+- **Debugger** requires Windows x64 and local PDBs. Nested object inspection, interactive input and profiling remain open.
 - **LSP client** is currently implemented as a fast built-in Mojo indexer + stdlib database rather than spawning an external `mojo-lsp-server`.
 - **Native Windows Mojo compiler** is not yet officially released by Modular; compiling `moJoJo.exe` from source currently requires a native Windows Mojo build.
 

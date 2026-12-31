@@ -37,6 +37,18 @@ comptime POPUP_BOOKMARKS = 17
 comptime POPUP_FILE_INPUT = 18
 comptime POPUP_DIFF = 19
 comptime POPUP_OPEN_PROJECT = 20
+comptime POPUP_RECENT_FILES = 21
+comptime POPUP_GENERATE = 22
+comptime POPUP_SURROUND = 23
+comptime POPUP_REFACTOR = 24
+comptime POPUP_CLIPBOARD = 25
+comptime POPUP_FIND_IN_FILES = 26
+comptime POPUP_QUICK_DEF = 27
+comptime POPUP_RUN_CONFIG = 28
+comptime POPUP_NOTIFICATIONS = 29
+comptime POPUP_EXTRACT_INPUT = 30
+comptime POPUP_UPDATE = 31
+comptime POPUP_BREAKPOINTS = 32
 
 # --- left/right tool window modes -----------------------------------------
 comptime LEFT_PROJECT = 0
@@ -51,6 +63,7 @@ comptime BOT_SEARCH = 3
 comptime BOT_GIT = 4
 comptime BOT_EMIT = 5
 comptime BOT_TODO = 6
+comptime BOT_DEBUG = 7
 
 # --- actions ---------------------------------------------------------------
 comptime A_NONE = 0
@@ -307,6 +320,173 @@ comptime A_OPEN_PROJ_THIS = 272
 comptime A_OPEN_PROJ_NEW = 273
 comptime A_OPEN_PROJ_CANCEL = 274
 comptime A_UI_LANGUAGE = 275
+comptime A_OUTPUT_RAW = 276
+comptime A_OUTPUT_LOCATION = 277
+comptime A_FONT_PICK = 278
+comptime A_FONT_SCROLL = 279
+comptime A_FONT_SIZE = 280
+comptime A_FONT_CLEAR = 281
+comptime A_SET_SEARCH_CLEAR = 282
+comptime A_SET_GROUP_TOGGLE = 283
+comptime A_TREE_ROOT_TOGGLE = 284
+comptime A_GIT_CHANGES_TOGGLE = 285
+
+# --- PyCharm 1-to-1 parity actions ----------------------------------------
+comptime A_RECENT_FILES = 290
+comptime A_RECENT_PICK_TOOL = 291
+comptime A_RECENT_PICK_FILE = 292
+comptime A_GENERATE_OPEN = 293
+comptime A_GENERATE_PICK = 294
+comptime A_SURROUND_OPEN = 295
+comptime A_SURROUND_PICK = 296
+comptime A_REFACTOR_OPEN = 297
+comptime A_REFACTOR_PICK = 298
+comptime A_EXTRACT_VAR = 299
+comptime A_EXTRACT_COMPTIME = 300
+comptime A_EXTRACT_FUNC = 301
+comptime A_INLINE_VAR = 302
+comptime A_EXTRACT_FIELD = 303
+comptime A_EXTRACT_APPLY = 304
+comptime A_EXTRACT_CLOSE = 305
+comptime A_CLIPBOARD_OPEN = 306
+comptime A_CLIPBOARD_PICK = 307
+comptime A_FIF_OPEN = 308
+comptime A_FIF_FIELD_Q = 309
+comptime A_FIF_FIELD_R = 310
+comptime A_FIF_FIELD_MASK = 311
+comptime A_FIF_CASE = 312
+comptime A_FIF_WHOLE = 313
+comptime A_FIF_REPLACE_MODE = 314
+comptime A_FIF_PICK = 315
+comptime A_FIF_OPEN_WIN = 316
+comptime A_FIF_REPLACE_ALL = 317
+comptime A_FIF_CLOSE = 318
+comptime A_QUICK_DEF_OPEN = 319
+comptime A_QUICK_DEF_GOTO = 320
+comptime A_RUN_CFG_EDIT = 321
+comptime A_RUN_CFG_SELECT = 322
+comptime A_RUN_CFG_ADD = 323
+comptime A_RUN_CFG_DEL = 324
+comptime A_RUN_CFG_FIELD = 325
+comptime A_RUN_CFG_KIND = 326
+comptime A_RUN_CFG_OPT = 327
+comptime A_RUN_CFG_SAVE = 328
+comptime A_RUN_CFG_CLOSE = 329
+comptime A_RUN_TESTS = 330
+comptime A_NOTIF_OPEN = 331
+comptime A_NOTIF_CLEAR = 332
+comptime A_TOAST_DISMISS = 333
+comptime A_HOVER_QUICKFIX = 334
+comptime A_JOIN_LINES = 335
+comptime A_TOGGLE_CASE = 336
+comptime A_SORT_LINES = 337
+comptime A_BLOCK_COMMENT = 338
+comptime A_START_LINE_BELOW = 339
+comptime A_START_LINE_ABOVE = 340
+comptime A_TOGGLE_WRAP = 341
+comptime A_TOGGLE_WS = 342
+comptime A_TOGGLE_GUIDES = 343
+comptime A_TOGGLE_CODE_VISION = 344
+comptime A_TAB_WIDTH_TOGGLE = 345
+comptime A_TAB_PIN = 346
+comptime A_TAB_CLOSE_RIGHT = 347
+comptime A_TAB_CLOSE_UNMOD = 348
+comptime A_REOPEN_TAB = 349
+comptime A_TREE_LOCATE = 350
+comptime A_TREE_COLLAPSE_ALL = 351
+comptime A_EXT_LIB_TOGGLE = 352
+comptime A_EXT_LIB_OPEN = 353
+comptime A_SCRATCH_NEW = 354
+comptime A_PROB_SCOPE = 355
+comptime A_PROB_FILTER = 356
+comptime A_STRUCT_SORT = 357
+comptime A_PARAM_INFO = 358
+comptime A_BREADCRUMB_CLICK = 359
+comptime A_TEMPLATE_INSERT = 360
+comptime A_TERM_NEW_TAB = 361
+comptime A_TERM_PICK_TAB = 362
+comptime A_TERM_CLOSE_TAB = 363
+comptime A_LIVE_TPL_SELECT = 364
+comptime A_HIDE_ALL_TOOLS = 365
+comptime A_HIDE_ACTIVE_TOOL = 366
+comptime A_EXTEND_SELECTION = 367
+comptime A_SHRINK_SELECTION = 368
+comptime A_SPLIT_RIGHT = 369
+comptime A_SPLIT_DOWN = 370
+comptime A_FOCUS_PANE = 371
+comptime A_DRAG_SPLIT = 372
+comptime A_UNSPLIT = 373
+comptime A_COLUMN_MODE = 374
+comptime A_CLONE_ABOVE = 375
+comptime A_CLONE_BELOW = 376
+comptime A_LINE_END_CARETS = 377
+comptime A_FIND_WORD = 378
+comptime A_FIND_SELECT_ALL = 379
+comptime A_CYCLE_TAB = 380
+comptime A_KEY_ROW = 381
+comptime A_KEY_EDIT = 382
+comptime A_KEY_CLEAR = 383
+comptime A_KEY_RESET = 384
+comptime A_KEY_RESET_ALL = 385
+comptime A_KEY_ACCEPT = 386
+comptime A_KEY_CANCEL = 387
+comptime A_KEY_FILTER = 388
+comptime A_KEY_LOOKUP = 389
+comptime A_KEY_IMPORT = 390
+comptime A_KEY_EXPORT = 391
+comptime A_FIND_SELECTION = 392
+comptime A_TEST_RESULT = 393
+comptime A_TEST_FAILED = 394
+comptime A_TEST_REPEAT = 395
+comptime A_TEST_FILTER = 396
+comptime A_TEST_CONSOLE = 397
+comptime A_TEST_SINGLE = 398
+comptime A_TEST_PROJECT = 399
+comptime A_TEST_TREE = 400
+comptime A_TEST_GROUP = 401
+comptime A_TEST_FILE = 402
+comptime A_TEST_HISTORY = 403
+comptime A_TEST_RESTORE = 404
+comptime A_TEST_COMPARE = 405
+comptime A_TEST_BASELINE = 406
+comptime A_TEST_CLEAR_HISTORY = 407
+comptime A_TEST_LIVE = 408
+comptime A_TEST_CHANGES = 409
+comptime A_UPDATE_CHECK = 410
+comptime A_UPDATE_OPEN = 411
+comptime A_UPDATE_START = 412
+comptime A_UPDATE_RESTART = 413
+comptime A_UPDATE_LATER = 414
+comptime A_UPDATE_IGNORE = 415
+comptime A_UPDATE_CANCEL = 416
+comptime A_UPDATE_OPEN_GH = 417
+comptime A_UPDATE_TOGGLE_AUTO = 418
+comptime A_UPDATE_TOGGLE_BG = 419
+comptime A_UPDATE_CHANNEL = 420
+comptime A_UPDATE_CLEAR_IGNORED = 421
+comptime A_DEBUG_START = 422
+comptime A_BREAKPOINT = 423
+comptime A_DEBUG_RESUME = 424
+comptime A_STEP_OVER = 425
+comptime A_STEP_INTO = 426
+comptime A_STEP_OUT = 427
+comptime A_DEBUG_FRAME = 428
+comptime A_DEBUG_WATCH = 429
+comptime A_DEBUG_LOCAL = 430
+comptime A_DEBUG_UNWATCH = 431
+comptime A_VIEW_BREAKPOINTS = 432
+comptime A_MUTE_BREAKPOINTS = 433
+comptime A_BP_PICK = 434
+comptime A_BP_ENABLED = 435
+comptime A_BP_SUSPEND = 436
+comptime A_BP_TEMP = 437
+comptime A_BP_CONDITION = 438
+comptime A_BP_LOG = 439
+comptime A_BP_REMOVE = 440
+comptime A_BP_JUMP = 441
+comptime A_BP_SAVE = 442
+comptime A_BP_ADD = 443
+comptime A_BP_EDIT = 444
 
 
 @fieldwise_init
@@ -322,6 +502,21 @@ struct Tab(Movable, Copyable, ImplicitlyCopyable):
     var untitled: Bool
     var eol: Int   # 0 = CRLF, 2 = LF
     var mtime: Int
+    var pinned: Bool
+    var read_only: Bool
+    var editor_id: Int  # native view ID, 0 until first activation
+    var style_version: Int
+    var saved_view: String
+    var second: Bool
+
+
+@fieldwise_init
+struct NotifItem(Movable, Copyable, ImplicitlyCopyable):
+    var title: String
+    var detail: String
+    var kind: Int      # 0 = info, 1 = success, 2 = warning, 3 = error
+    var time_str: String
+    var action: Int    # optional click action (e.g. A_UPDATE_OPEN), 0 = none
 
 
 @fieldwise_init
@@ -346,7 +541,7 @@ struct PopupItem(Movable, Copyable, ImplicitlyCopyable):
 
 @fieldwise_init
 struct PaletteItem(Movable, Copyable, ImplicitlyCopyable):
-    var kind: Int     # 0 = action, 1 = file, 2 = symbol, 3 = tab
+    var kind: Int     # 0 action, 1 file, 2 symbol, 3 tab, 4 recent file, 5 text match
     var title: String
     var subtitle: String
     var shortcut: String

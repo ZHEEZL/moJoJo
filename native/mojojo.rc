@@ -1,0 +1,44 @@
+#include <winver.h>
+
+#ifndef MC_VER_MAJOR
+#define MC_VER_MAJOR 2026
+#endif
+#ifndef MC_VER_MINOR
+#define MC_VER_MINOR 12
+#endif
+#ifndef MC_VER_PATCH
+#define MC_VER_PATCH 1
+#endif
+#ifndef MC_VER_STR
+#define MC_VER_STR "2026.12.1"
+#endif
+
+1 ICON "..\\assets\\mojojo.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION     MC_VER_MAJOR,MC_VER_MINOR,MC_VER_PATCH,0
+ PRODUCTVERSION  MC_VER_MAJOR,MC_VER_MINOR,MC_VER_PATCH,0
+ FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+ FILEFLAGS       0x0L
+ FILEOS          VOS_NT_WINDOWS32
+ FILETYPE        VFT_APP
+ FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "ZHEEZL\0"
+            VALUE "FileDescription",  "moJoJo - Native Mojo IDE\0"
+            VALUE "FileVersion",      MC_VER_STR "\0"
+            VALUE "InternalName",     "moJoJo\0"
+            VALUE "OriginalFilename", "moJoJo.exe\0"
+            VALUE "ProductName",      "moJoJo\0"
+            VALUE "ProductVersion",   MC_VER_STR "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

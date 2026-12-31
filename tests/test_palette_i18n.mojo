@@ -3,13 +3,138 @@
 from std.collections import List
 from std.testing import assert_equal, assert_true
 from src.core.util import fuzzy_match, project_initials, utf8_pop
+from src.editor.workspace_view import decode_layout
 from src.language.index import Symbol, SYM_FUNC
-from src.language.palette import build_palette
-from src.ui.i18n import russian_catalog
-from src.ui.model import A_SAVE, A_UI_LANGUAGE, Tab
+from src.language.palette import (
+    build_palette, file_location, search_shortcut, next_scope, settings_pages,
+    SEARCH_ALL, SEARCH_TYPES, SEARCH_FILES, SEARCH_SYMBOLS, SEARCH_ACTIONS, SEARCH_TEXT,
+)
+from src.workspace.palette_scan import palette_symbols, TextScan
+from src.ui.model import A_SETTINGS, PaletteItem, A_HIDE_ALL_TOOLS, A_PANEL_TAB, BOT_TERMINAL
+from src.ui.tool_windows import tool_command, tool_shortcuts, ToolLayout
+from src.platform import host
+from src.ui.i18n import russian_catalog, usage_count
+from src.plugins.manager import marketplace_catalog
+from src.ui.model import A_TEST_PROJECT, A_TEST_HISTORY, A_TEST_FAILED, A_SAVE, A_UI_LANGUAGE, Tab, A_COLUMN_MODE, A_CLONE_BELOW, A_LINE_END_CARETS
+
+
+def test_navigation() raises:
+    assert_equal(usage_count(1, False), "1 usage")
+    assert_equal(usage_count(2, False), "2 usages")
+    assert_equal(usage_count(1, True), "1 использование")
+    assert_equal(usage_count(2, True), "2 использования")
+    assert_equal(usage_count(5, True), "5 использований")
+    assert_equal(usage_count(11, True), "11 использований")
+    assert_equal(usage_count(21, True), "21 использование")
+    assert_equal(usage_count(114, True), "114 использований")
+    assert_equal(search_shortcut(78, True, False, False), SEARCH_TYPES)
+    assert_equal(search_shortcut(78, True, True, False), SEARCH_FILES)
+    assert_equal(search_shortcut(78, True, True, True), SEARCH_SYMBOLS)
+    assert_equal(search_shortcut(78, True, False, True), -1)
+    assert_equal(search_shortcut(65, True, True, False), SEARCH_ACTIONS)
+    assert_equal(next_scope(SEARCH_ALL, True), SEARCH_TEXT)
+    assert_equal(next_scope(SEARCH_TYPES, False), SEARCH_FILES)
+    for i in range(6):
+        assert_equal(next_scope(next_scope(i, False), True), i)
+    var path = "D:\\проект\\main.mojo"
+    var loc = file_location(path + ":12:8")
+    assert_equal(loc[0], path)
+    assert_equal(loc[1], 12)
+    assert_equal(loc[2], 8)
+    assert_equal(file_location("a:2")[1], 2)
+    assert_equal(file_location("main.mojo:0")[1], 0)
+    assert_equal(file_location(path)[0], path)
+    var tabs = List[Tab]()
+    var text = "struct Vector:\r\n    var x: Int\r\ntrait Drawable:\r\n    def draw(self): ...\r\n# ПрИвЕт"
+    tabs.append(Tab(path, "main.mojo", text, True, 1, 1, 0, 0, False, 0, 0, False, False, 0, 0, "", False))
+    var views = List[String]()
+    views.append("active|" + path + "|1|1|123")
+    views.append("pane|deleted.mojo|0|500|456")
+    assert_equal(decode_layout(views, tabs, 0).other, -1)
+    views.append("pane|" + path + "|3|999|456")
+    var layout = decode_layout(views, tabs, 0)
+    assert_true(tabs[0].pinned and tabs[0].second)
+    assert_equal(tabs[0].saved_view, "123")
+    assert_true(layout.down and layout.second and layout.other == 0)
+    assert_equal(layout.ratio, 900)
+    assert_equal(layout.other_view, "456")
+    views.append("pane|" + path + "|garbage|junk|-")
+    assert_equal(decode_layout(views, tabs, 0).other, -1)
+    var files = List[String]()
+    files.append("D:/проект/MAIN.mojo")
+    var recent = List[String]()
+    recent.append("closed.mojo")
+    recent.append(path)
+    var saved = List[Symbol]()
+    saved.append(Symbol("old", SYM_FUNC, path, 1, "", "", 0))
+    var syms = palette_symbols(saved, tabs)
+    var ru = russian_catalog()
+    var types = build_palette("", tabs, files, syms, True, False, 14, SEARCH_TYPES, True, ru)
+    assert_equal(len(types), 2)
+    assert_equal(types[0].title, "Vector")
+    assert_equal(types[1].title, "Drawable")
+    assert_true(types[1].subtitle.startswith("trait"))
+    assert_equal(types[1].line, 3)
+    assert_equal(len(build_palette("old", tabs, files, syms, True, False, 14, SEARCH_SYMBOLS)), 0)
+    var entries = build_palette("main.mojo:5", tabs, files, syms, True, False, 14, SEARCH_FILES)
+    assert_equal(len(entries), 1)
+    assert_equal(entries[0].kind, 3)
+    assert_equal(entries[0].line, 5)
+    var mru = build_palette("", tabs, files, syms, True, False, 14, SEARCH_ALL, True, ru, recent)
+    assert_equal(len(mru), 2)
+    assert_equal(mru[0].title, "closed.mojo")
+    assert_equal(mru[1].path, path)
+    var pages = build_palette("/", tabs, files, syms, True, False, 14, SEARCH_ALL, True, ru)
+    assert_equal(len(pages), len(settings_pages()))
+    var font = build_palette("/шрифт", tabs, files, syms, True, False, 14, SEARCH_ACTIONS)
+    assert_equal(font[0].action, A_SETTINGS)
+    assert_equal(settings_pages()[font[0].arg - 1], "Font")
+    var history = build_palette("Show Test History", tabs, files, syms, True, False, 14, SEARCH_ACTIONS, True, ru)
+    assert_equal(history[0].action, A_TEST_HISTORY)
+    assert_equal(history[0].title, "История тестов")
+    var project_tests = build_palette("Запустить все тесты проекта", tabs, files, syms, True, False, 14, SEARCH_ACTIONS, True, ru)
+    assert_equal(project_tests[0].action, A_TEST_PROJECT)
+    var retry = build_palette("Rerun Failed", tabs, files, syms, True, False, 14, SEARCH_ACTIONS, True, ru)
+    assert_equal(retry[0].action, A_TEST_FAILED)
+    assert_equal(retry[0].title, "Повторить неудачные тесты")
+    var column = build_palette("Column Selection Mode", tabs, files, syms, True, False, 14, SEARCH_ACTIONS, True, ru)
+    assert_equal(column[0].action, A_COLUMN_MODE)
+    assert_equal(column[0].title, "Режим выделения столбцом")
+    var clone = build_palette("Добавить курсор строкой ниже", tabs, files, syms, True, False, 14, SEARCH_ACTIONS)
+    assert_equal(clone[0].action, A_CLONE_BELOW)
+    var ends = build_palette("Add Carets to Ends of Selected Lines", tabs, files, syms, True, False, 14, SEARCH_ACTIONS)
+    assert_equal(ends[0].action, A_LINE_END_CARETS)
+    var scan = TextScan()
+    var hits = List[PaletteItem]()
+    scan.start("ignored")
+    scan.start("привет")
+    scan.due = 0
+    while scan.cursor >= 0:
+        _ = scan.poll(hits, tabs, files)
+    assert_equal(len(hits), 1)
+    assert_equal(hits[0].line, 5)
+    assert_equal(hits[0].title, "# ПрИвЕт")
+    assert_equal(hits[0].arg, 0)
+    scan.start("")
+    assert_equal(scan.cursor, -1)
 
 
 def main() raises:
+    test_navigation()
+    for item in tool_shortcuts():
+        var cmd = tool_command(item.vk, item.mods)
+        assert_equal(cmd[0], item.action)
+        assert_equal(cmd[1], item.arg)
+    assert_equal(tool_command(host.VK_F12, host.MOD_CTRL)[0], 0)
+    assert_equal(tool_command(host.VK_F12, host.MOD_CTRL | host.MOD_SHIFT)[0], A_HIDE_ALL_TOOLS)
+    assert_equal(tool_command(host.VK_F12, host.MOD_ALT)[0], A_PANEL_TAB)
+    assert_equal(tool_command(host.VK_F12, host.MOD_ALT)[1], BOT_TERMINAL)
+    var layout = ToolLayout(True, False, False)
+    layout.remember(False, True)
+    layout.remember(False, False)
+    assert_true(layout.panel and not layout.sidebar)
+    assert_true(not layout.hide_side(True, True))
+    assert_true(layout.hide_side(True, False))
     assert_equal(utf8_pop("яё🔥"), "яё")
     assert_equal(utf8_pop("яё"), "я")
     assert_equal(project_initials("Мой проект"), "МП")
@@ -45,7 +170,7 @@ def main() raises:
     assert_equal(to_en[0].arg, 0)
 
     # Names that coincide with translation keys still belong to the user.
-    tabs.append(Tab("File", "File", "", False, 1, 1, 0, 0, False, 0, 0))
+    tabs.append(Tab("File", "File", "", False, 1, 1, 0, 0, False, 0, 0, False, False, 0, 0, "", False))
     files.append("Run")
     symbols.append(Symbol("Search", SYM_FUNC, "код.mojo", 1, "", "", 0))
     var fs = build_palette("", tabs, files, symbols, True, False, 14, 1, True, ru)
@@ -56,4 +181,14 @@ def main() raises:
     var syms = build_palette("search", tabs, files, symbols, True, False, 14, 2, True, ru)
     assert_equal(syms[0].title, "Search")
     assert_equal(syms[0].path, "код.mojo")
-    print("Unicode search, project initials and bilingual palette passed")
+
+    # Every built-in marketplace plugin category, description, action label, and kind must have a Russian translation
+    var mkt = marketplace_catalog()
+    assert_true(len(mkt) >= 6)
+    for k in range(len(mkt)):
+        var pl = mkt[k].copy()
+        assert_true(pl.category in ru)
+        assert_true(pl.description in ru)
+        assert_true(pl.action_label in ru)
+        assert_true(pl.kind in ru)
+    print("Unicode search, project initials, plugins i18n and bilingual palette passed")

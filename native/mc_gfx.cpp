@@ -1,5 +1,6 @@
 // moJoJo native host layer - frameless Win32 window, events, Direct2D/DirectWrite replay, popups.
 #include "mc_internal.h"
+#include <set>
 
 McState g;
 
@@ -45,6 +46,10 @@ void mc_push_event(int type, int x, int y, int a, int b, int c, int d, int surfa
     e.c = c;
     e.d = d;
     e.surface = surface;
+    if (type == EV_SCI && a != 2028) {
+        HWND source = (g.sci2 && GetFocus() == g.sci2) ? g.sci2 : g.sci;
+        if (source) e.surface = -GetDlgCtrlID(source);
+    }
     g.evHead = next;
 }
 
@@ -84,26 +89,19 @@ HWND mc_active_hwnd() {
     return g.hwnd;
 }
 
-bool mc_is_global_shortcut(int vk, int mods) {
-    if (vk == VK_F1 || vk == VK_F2 || vk == VK_F3 || vk == VK_F5 || vk == VK_F6 ||
-        vk == VK_F7 || vk == VK_F9 || vk == VK_F11 || vk == VK_F12) return true;
-    if ((mods & MC_MOD_ALT) && (vk == VK_RETURN || vk == VK_UP || vk == VK_DOWN || vk == 'J')) return true;
-    if ((mods & MC_MOD_CTRL) && (mods & MC_MOD_ALT) &&
-        (vk == 'L' || vk == 'S' || vk == 'N' || vk == 'O' || vk == VK_LEFT || vk == VK_RIGHT)) return true;
-    if (mods & MC_MOD_CTRL) {
-        if ((mods & MC_MOD_SHIFT) && (vk == 'A' || vk == 'K' || vk == 'F' || vk == 'I' || vk == 'S' || vk == 'Z' || vk == 'E')) return true;
-        switch (vk) {
-            case 'S': case 'N': case 'O': case 'W': case 'P': case 'B':
-            case 'G': case 'H': case 'F': case 'J': case 'T': case 'Q':
-            case 'K': case 'I': case 'E': case 'D': case 'Z': case 'Y':
-            case VK_OEM_PERIOD: case VK_OEM_COMMA: case VK_OEM_2:
-            case VK_TAB: case VK_SPACE: case VK_PRIOR: case VK_NEXT:
-            case VK_OEM_PLUS: case VK_OEM_MINUS: case VK_ADD: case VK_SUBTRACT:
-            case '0':
-                return true;
-        }
+// Updated on the UI thread when the user applies a keyboard profile.
+static bool g_shortcuts[2048] = {};
+
+MC_API void mc_keymap_set(int code) {
+    if (!code) {
+        for (auto& enabled : g_shortcuts) enabled = false;
+    } else if (code > 0 && code < 2048) {
+        g_shortcuts[code] = true;
     }
-    return false;
+}
+
+bool mc_is_global_shortcut(int vk, int mods) {
+    return vk > 0 && vk < 256 && mods >= 0 && mods < 8 && g_shortcuts[mods * 256 + vk];
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +239,45 @@ struct FmtEntry {
 };
 static FmtEntry g_fmts[128];
 static int g_fmtCount = 0;
+static std::wstring previewFamily;
+
+MC_API int mc_font_names(char* out, int cap) {
+    if (!out || cap <= 0 || !g.dw) return 0;
+    std::set<std::wstring> names;
+    auto collect = [&](IDWriteFontCollection* collection) {
+        if (!collection) return;
+        for (UINT32 i = 0; i < collection->GetFontFamilyCount(); ++i) {
+            Microsoft::WRL::ComPtr<IDWriteFontFamily> family;
+            Microsoft::WRL::ComPtr<IDWriteLocalizedStrings> labels;
+            if (FAILED(collection->GetFontFamily(i, &family)) ||
+                FAILED(family->GetFamilyNames(&labels))) continue;
+            UINT32 index = 0;
+            BOOL exists = FALSE;
+            labels->FindLocaleName(L"en-us", &index, &exists);
+            wchar_t name[256]{};
+            if (SUCCEEDED(labels->GetString(exists ? index : 0, name, 256)) && name[0])
+                names.emplace(name);
+        }
+    };
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> system;
+    g.dw->GetSystemFontCollection(&system, FALSE);
+    collect(g.privateFonts.Get());
+    collect(system.Get());
+    int used = 0;
+    auto append = [&](const std::wstring& name) {
+        auto utf8 = mc_wide_to_utf8(name.c_str(), static_cast<int>(name.size()));
+        if (used + utf8.size() + 2 > static_cast<size_t>(cap)) return;
+        if (used) out[used++] = '\n';
+        memcpy(out + used, utf8.data(), utf8.size());
+        used += static_cast<int>(utf8.size());
+    };
+    for (auto name : {L"JetBrains Mono", L"Consolas", L"Cascadia Code", L"Cascadia Mono",
+                      L"Fira Code", L"Source Code Pro", L"Lucida Console", L"Courier New"})
+        if (names.erase(name)) append(name);
+    for (const auto& name : names) append(name);
+    out[used] = 0;
+    return used;
+}
 
 static IDWriteTextFormat* get_format(int fam, float size, int weight) {
     for (int i = 0; i < g_fmtCount; i++) {
@@ -248,7 +285,9 @@ static IDWriteTextFormat* get_format(int fam, float size, int weight) {
             return g_fmts[i].fmt.Get();
     }
     if (g_fmtCount >= 128) g_fmtCount = 0;
-    const wchar_t* fname = (fam == 1) ? g.monoFamily : g.uiFamily;
+    const wchar_t* fname = (fam == 2 && !previewFamily.empty())
+                               ? previewFamily.c_str()
+                               : (fam == 1 || fam == 2 ? g.monoFamily : g.uiFamily);
     IDWriteFontCollection* coll = nullptr;
     if (g.privateFonts && family_in_collection(g.privateFonts.Get(), fname)) {
         coll = g.privateFonts.Get();
@@ -270,6 +309,14 @@ static IDWriteTextFormat* get_format(int fam, float size, int weight) {
 }
 
 static std::unordered_map<uint64_t, float> g_widthCache;
+
+MC_API void mc_preview_font(const char* name, int len) {
+    auto next = mc_utf8_to_wide(name, len);
+    if (previewFamily == next) return;
+    previewFamily = std::move(next);
+    g_fmtCount = 0;
+    g_widthCache.clear();
+}
 
 // ---------------------------------------------------------------------------
 // Cached SVG path -> ID2D1PathGeometry (in 0..16 viewBox coordinates)
@@ -790,6 +837,24 @@ struct SCNotify {
 bool g_sciSuppress = false;
 MC_API void mc_popup_hide(void);
 
+static void push_wm_char(WPARAM w, int surface) {
+    static wchar_t pendingHigh[3] = {0, 0, 0};
+    int slot = (surface >= 0 && surface < 3) ? surface : 0;
+    wchar_t ch = (wchar_t)w;
+    if (ch >= 0xD800 && ch <= 0xDBFF) {
+        pendingHigh[slot] = ch;
+        return;
+    }
+    unsigned int cp = (unsigned int)ch;
+    if (ch >= 0xDC00 && ch <= 0xDFFF && pendingHigh[slot]) {
+        cp = 0x10000u + (((unsigned int)pendingHigh[slot] - 0xD800u) << 10) + ((unsigned int)ch - 0xDC00u);
+        pendingHigh[slot] = 0;
+    } else {
+        pendingHigh[slot] = 0;
+    }
+    mc_push_event(EV_CHAR, 0, 0, (int)cp, 0, 0, 0, surface);
+}
+
 static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
         case WM_PAINT: {
@@ -860,7 +925,7 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mc_track_mods((int)w, false);
             return 0;
         case WM_CHAR: {
-            mc_push_event(EV_CHAR, 0, 0, (int)(wchar_t)w, 0, 0, 0, 0);
+            push_wm_char(w, 0);
             return 0;
         }
         case WM_CLOSE: return 0;
@@ -951,9 +1016,12 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (dpi == 0) dpi = 96;
             g.scale = (float)dpi / 96.0f;
             if (g.rt[0]) g.rt[0]->SetDpi(96.0f * g.scale, 96.0f * g.scale);
-            if (w == SIZE_MINIMIZED && g.popupVisible) {
-                mc_popup_hide();
-                mc_push_event(EV_DEACTIVATE);
+            if (w == SIZE_MINIMIZED) {
+                if (g.popupVisible) {
+                    mc_popup_hide();
+                    mc_push_event(EV_DEACTIVATE);
+                }
+                return 0;
             }
             mc_push_event(EV_RESIZE, 0, 0, mc_logical((int)LOWORD(l)), mc_logical((int)HIWORD(l)), (int)dpi, 0, 0);
             return 0;
@@ -1045,17 +1113,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         case WM_SYSCHAR: return 0;
         case WM_CHAR: {
-            static wchar_t pendingHigh = 0;
-            wchar_t ch = (wchar_t)w;
-            if (ch >= 0xD800 && ch <= 0xDBFF) { pendingHigh = ch; return 0; }
-            unsigned int cp = (unsigned int)ch;
-            if (ch >= 0xDC00 && ch <= 0xDFFF && pendingHigh) {
-                cp = 0x10000u + (((unsigned int)pendingHigh - 0xD800u) << 10) + ((unsigned int)ch - 0xDC00u);
-                pendingHigh = 0;
-            } else {
-                pendingHigh = 0;
-            }
-            mc_push_event(EV_CHAR, 0, 0, (int)cp, 0, 0, 0, 0);
+            push_wm_char(w, 0);
             return 0;
         }
         case WM_SETFOCUS: mc_push_event(EV_FOCUS_IN); return 0;
@@ -1086,7 +1144,29 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_NOTIFY: {
             NMHDR* nh = (NMHDR*)l;
             if (nh && (nh->hwndFrom == g.sci || (g.sci2 && nh->hwndFrom == g.sci2) || (g.sci3 && nh->hwndFrom == g.sci3))) {
-                if (g_sciSuppress) return 0;
+                if (g_sciSuppress || nh->hwndFrom == g.sci3) return 0;
+                if (nh->hwndFrom == g.sci2 && nh->code == 2028) {
+                    mc_push_event(EV_SCI, 0, 0, 2028, GetDlgCtrlID(g.sci2));
+                    return 0;
+                }
+                // Track the captured range synchronously, including undo and
+                // edits in a shared view. Receive exactly one notification via sci.
+                if (nh->hwndFrom == g.sci && nh->code == SCIN_MODIFIED && g.findStart >= 0) {
+                    auto sc = (SCNotify*)l;
+                    const int p = (int)sc->position, n = (int)sc->length;
+                    if (sc->modificationType & 1) {
+                        if (p < g.findStart) g.findStart += n;
+                        if (p <= g.findEnd) g.findEnd += n;
+                    } else if (sc->modificationType & 2) {
+                        auto adjust = [=](int x) { return x <= p ? x : (x < p + n ? p : x - n); };
+                        g.findStart = adjust(g.findStart);
+                        g.findEnd = adjust(g.findEnd);
+                    }
+                }
+                // A shared document reports each edit to both views. Keep one
+                // copy, from the editor actually receiving keyboard input.
+                HWND source = (g.sci2 && GetFocus() == g.sci2) ? g.sci2 : g.sci;
+                if (nh->hwndFrom != source) return 0;
                 SCNotify* sc = (SCNotify*)l;
                 int code = (int)nh->code;
                 if (code == SCIN_CHARADDED) {
@@ -1098,7 +1178,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 } else if (code == SCIN_UPDATEUI) {
                     mc_push_event(EV_SCI, 0, 0, code, 0, (int)sc->updated, 0);
                 } else if (code == SCIN_MARGINCLICK) {
-                    mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->margin, 0);
+                    mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->margin, sc->modifiers);
                 } else if (code == SCIN_DWELLSTART || code == SCIN_DWELLEND) {
                     mc_push_event(EV_SCI, mc_logical(sc->x), mc_logical(sc->y), code, (int)sc->position, 0, 0);
                 } else {
@@ -1189,7 +1269,7 @@ static LRESULT CALLBACK welcome_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_CHAR: {
-            mc_push_event(EV_CHAR, 0, 0, (int)w, 0, 0, 0, 2);
+            push_wm_char(w, 2);
             return 0;
         }
         case WM_CLOSE: {
@@ -1236,6 +1316,7 @@ static ULONGLONG g_lastShiftTap = 0;
 static bool g_shiftAlone = false;
 
 static bool sci_try_smart_backspace(HWND sci) {
+    if (SendMessageW(sci, 2570, 0, 0) > 1) return false; // SCI_GETSELECTIONS
     int s0 = (int)SendMessageW(sci, 2143, 0, 0); // SCI_GETSELECTIONSTART
     int s1 = (int)SendMessageW(sci, 2145, 0, 0); // SCI_GETSELECTIONEND
     if (s0 != s1 || s0 <= 0) return false;
@@ -1254,6 +1335,7 @@ static bool sci_try_smart_backspace(HWND sci) {
 }
 
 static bool sci_try_wrap_selection(HWND sci, wchar_t ch) {
+    if (SendMessageW(sci, 2570, 0, 0) > 1) return false;
     char open_c = 0, close_c = 0;
     if (ch == L'(') { open_c = '('; close_c = ')'; }
     else if (ch == L'[') { open_c = '['; close_c = ']'; }
@@ -1279,17 +1361,157 @@ static bool sci_try_wrap_selection(HWND sci, wchar_t ch) {
     return true;
 }
 
+// Column mode is local to a Scintilla view. SCVS_USERACCESSIBLE also
+// lets Scintilla materialize spaces on short lines when the user types.
+static bool column_mode(HWND h) {
+    return (SendMessageW(h, 2597, 0, 0) & 2) != 0; // SCI_GETVIRTUALSPACEOPTIONS
+}
+
+static bool editor_selection_key(HWND h, int vk, int mods) {
+    if (vk == VK_ESCAPE && !mods && SendMessageW(h, 2570, 0, 0) > 1) {
+        auto pos = SendMessageW(h, 2008, 0, 0); // SCI_GETCURRENTPOS (primary)
+        SendMessageW(h, 2556, pos, 0); // SCI_SETEMPTYSELECTION
+        return true;
+    }
+    if (!(mods & MC_MOD_SHIFT) || !column_mode(h)) return false;
+    if (mods == MC_MOD_SHIFT) {
+        int op = 0;
+        switch (vk) {
+            case VK_UP: op = 2427; break;     // SCI_LINEUPRECTEXTEND
+            case VK_DOWN: op = 2426; break;   // SCI_LINEDOWNRECTEXTEND
+            case VK_LEFT: op = 2428; break;   // SCI_CHARLEFTRECTEXTEND
+            case VK_RIGHT: op = 2429; break;  // SCI_CHARRIGHTRECTEXTEND
+            case VK_HOME: op = 2431; break;   // SCI_VCHOMERECTEXTEND
+            case VK_END: op = 2432; break;    // SCI_LINEENDRECTEXTEND
+            case VK_PRIOR: op = 2433; break;  // SCI_PAGEUPRECTEXTEND
+            case VK_NEXT: op = 2434; break;   // SCI_PAGEDOWNRECTEXTEND
+        }
+        if (op) {
+            // Programmatic positioning, Undo and selection changes can leave
+            // Scintilla's remembered horizontal target on a previous line.
+            if (!SendMessageW(h, 2372, 0, 0))
+                SendMessageW(h, 2399, 0, 0); // SCI_CHOOSECARETX
+            SendMessageW(h, op, 0, 0);
+            return true;
+        }
+    }
+    if (mods == (MC_MOD_CTRL | MC_MOD_SHIFT) && (vk == VK_HOME || vk == VK_END)) {
+        if (!SendMessageW(h, 2372, 0, 0)) { // SCI_SELECTIONISRECTANGLE
+            auto anchor = SendMessageW(h, 2009, 0, 0);
+            SendMessageW(h, 2590, anchor, 0); // SCI_SETRECTANGULARSELECTIONANCHOR
+        }
+        auto pos = vk == VK_HOME ? 0 : SendMessageW(h, 2006, 0, 0);
+        SendMessageW(h, 2588, pos, 0); // SCI_SETRECTANGULARSELECTIONCARET
+        SendMessageW(h, 2169, 0, 0);
+        return true;
+    }
+    return false;
+}
+
+static bool editor_selection_mouse(const MSG& msg) {
+    static HWND drag = nullptr;
+    static bool rectangle = false;
+    static int index = -1;
+    const HWND h = msg.hwnd;
+    const int x = GET_X_LPARAM(msg.lParam), y = GET_Y_LPARAM(msg.lParam);
+    if (drag && GetCapture() != drag) drag = nullptr;
+    const bool begin = msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONDBLCLK;
+    const bool finish = msg.message == WM_LBUTTONUP;
+    if (begin) {
+        const int mods = mc_mods_mouse(msg.wParam);
+        const bool extra = mods == MC_MOD_ALT;
+        rectangle = (mods == (MC_MOD_ALT | MC_MOD_SHIFT)) || (!mods && column_mode(h));
+        if (!extra && !rectangle) return false;
+        int margin = (int)SendMessageW(h, 2156, 0, 0);
+        for (int i = 0; i < 5; ++i) margin += (int)SendMessageW(h, 2243, i, 0);
+        if (x < margin) return false;
+        SetFocus(h);
+        const auto pos = SendMessageW(h, 2022, x, y); // SCI_POSITIONFROMPOINT
+        if (pos < 0) return false;
+        if (extra) {
+            const int count = (int)SendMessageW(h, 2570, 0, 0);
+            for (int i = 0; i < count; ++i) {
+                if (SendMessageW(h, 2577, i, 0) == pos) {
+                    if (count > 1) SendMessageW(h, 2671, i, 0); // SCI_DROPSELECTIONN
+                    return true;
+                }
+            }
+            if (count >= 1000) return true;
+            auto a = pos, b = pos;
+            if (msg.message == WM_LBUTTONDBLCLK) {
+                a = SendMessageW(h, 2266, pos, 1); // SCI_WORDSTARTPOSITION
+                b = SendMessageW(h, 2267, pos, 1); // SCI_WORDENDPOSITION
+            }
+            SendMessageW(h, 2573, b, a); // SCI_ADDSELECTION
+            index = (int)SendMessageW(h, 2575, 0, 0);
+            if (msg.message == WM_LBUTTONDBLCLK) return true;
+        } else {
+            SendMessageW(h, 2556, pos, 0);
+            SendMessageW(h, 2590, pos, 0);
+        }
+        drag = h;
+        SetCapture(h);
+    } else if (drag != h || (!finish && msg.message != WM_MOUSEMOVE)) {
+        return false;
+    }
+    auto pos = SendMessageW(h, 2022, x, y);
+    if (pos >= 0 && rectangle) {
+        int space = 0;
+        auto line = SendMessageW(h, 2166, pos, 0);
+        if (column_mode(h) && pos == SendMessageW(h, 2136, line, 0)) {
+            auto endX = SendMessageW(h, 2164, 0, pos); // SCI_POINTXFROMPOSITION
+            int sw = (int)SendMessageW(h, 2276, 32, (LPARAM)" "); // SCI_TEXTWIDTH
+            if (sw > 0 && x > endX) space = (int)(x - endX + sw / 2) / sw;
+        }
+        if (begin) SendMessageW(h, 2594, space, 0);
+        SendMessageW(h, 2588, pos, 0);
+        SendMessageW(h, 2592, space, 0);
+    } else if (pos >= 0 && !begin && index >= 0) {
+        SendMessageW(h, 2576, index, pos); // SCI_SETSELECTIONNCARET
+    }
+    if (finish) {
+        SendMessageW(h, 2399, 0, 0);
+        drag = nullptr;
+        ReleaseCapture();
+    }
+    return true;
+}
+
 static void pump_messages() {
+    static HWND controlEditor = nullptr;
+    static ULONGLONG lastControlTap = 0;
+    static bool controlAlone = false, cloneHeld = false;
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) { mc_push_event(EV_QUIT); continue; }
+        bool editing = msg.hwnd && (msg.hwnd == g.sci || msg.hwnd == g.sci2) && !g.popupVisible;
         if (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN || msg.message == WM_MBUTTONDOWN) {
+            lastControlTap = 0;
+            controlAlone = cloneHeld = false;
             g_shiftAlone = false;
             g_lastShiftTap = 0;
         }
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
             int vk = (int)msg.wParam;
             mc_track_mods(vk, true);
+            if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
+                if (!(msg.lParam & 0x40000000)) {
+                    controlAlone = editing && mc_mods_key() == MC_MOD_CTRL;
+                    cloneHeld = controlAlone && controlEditor == msg.hwnd && lastControlTap &&
+                                GetTickCount64() - lastControlTap <= 360;
+                    controlEditor = msg.hwnd;
+                    lastControlTap = 0;
+                }
+            } else {
+                controlAlone = false;
+                lastControlTap = 0;
+                if (cloneHeld && editing && controlEditor == msg.hwnd && mc_mods_key() == MC_MOD_CTRL &&
+                    (vk == VK_UP || vk == VK_DOWN)) {
+                    mc_push_event(EV_KEY_DOWN, 0, 0, vk == VK_UP ? 0xFFFD : 0xFFFE, 0, 0, 0, 0);
+                    continue;
+                }
+                cloneHeld = false;
+            }
             if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
                 if ((msg.lParam & 0x40000000) == 0 &&
                     !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
@@ -1304,6 +1526,10 @@ static void pump_messages() {
         } else if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
             int vk = (int)msg.wParam;
             mc_track_mods(vk, false);
+            if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) {
+                lastControlTap = controlAlone && editing ? GetTickCount64() : 0;
+                controlAlone = cloneHeld = false;
+            }
             if ((vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) && g_shiftAlone) {
                 g_shiftAlone = false;
                 ULONGLONG now = GetTickCount64();
@@ -1314,6 +1540,14 @@ static void pump_messages() {
                     g_lastShiftTap = now;
                 }
             }
+        }
+        if (g.sci2 && msg.hwnd == g.sci2 &&
+            (msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN)) {
+            SetFocus(g.sci2);
+        }
+        if (editing && msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST && editor_selection_mouse(msg)) {
+            if (g.sci2 && GetFocus() == g.sci2) break;
+            continue;
         }
         // Ctrl+Click in Scintilla -> PyCharm Go to Declaration
         if (msg.message == WM_LBUTTONDOWN &&
@@ -1336,6 +1570,13 @@ static void pump_messages() {
             ((g.sci && msg.hwnd == g.sci) || (g.sci2 && msg.hwnd == g.sci2))) {
             if (msg.message == WM_RBUTTONUP) {
                 POINT pt = { GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam) };
+                int gutter=0;
+                for(int m=0; m<=4; ++m) gutter+=(int)SendMessageW(msg.hwnd,2243,m,0); // SCI_GETMARGINWIDTHN
+                if(pt.x>=0 && pt.x<gutter) {
+                    int pos=(int)SendMessageW(msg.hwnd,2022,gutter+1,pt.y); // SCI_POSITIONFROMPOINT
+                    if(pos>=0) mc_push_event(EV_SCI,0,0,SCIN_MARGINCLICK,pos,4,-1);
+                    continue;
+                }
                 ClientToScreen(msg.hwnd, &pt);
                 ScreenToClient(g.hwnd, &pt);
                 mc_push_event(EV_MOUSE_DOWN, mc_logical(pt.x), mc_logical(pt.y), 1, 1, mc_mods_mouse(msg.wParam), 1, 0);
@@ -1369,6 +1610,7 @@ static void pump_messages() {
                     continue;
                 }
             }
+            if (editing && editor_selection_key(msg.hwnd, vk, mods)) continue;
             if (mc_is_global_shortcut(vk, mods)) {
                 mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 1, 0, 0);
                 continue;
@@ -1376,6 +1618,8 @@ static void pump_messages() {
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+        // Give the app a chance to change the active tab before typing.
+        if (g.sci2 && GetFocus() == g.sci2 && g.evHead != g.evTail) break;
     }
 }
 
@@ -1607,10 +1851,16 @@ MC_API float mc_get_dpi_scale(void) {
 MC_API void mc_client_size(int* out2) {
     if (!out2) return;
     if (!g.hwnd) { out2[0] = 0; out2[1] = 0; return; }
-    RECT rc;
-    GetClientRect(g.hwnd, &rc);
-    out2[0] = mc_logical(rc.right - rc.left);
-    out2[1] = mc_logical(rc.bottom - rc.top);
+    // Jobs still update the layout while minimized. Windows reports the
+    // icon's size in that state, which would overwrite the saved workspace.
+    static int lastWidth = 0, lastHeight = 0;
+    RECT rc{};
+    if (!IsIconic(g.hwnd) && GetClientRect(g.hwnd, &rc) && rc.right > 0 && rc.bottom > 0) {
+        lastWidth = mc_logical(rc.right - rc.left);
+        lastHeight = mc_logical(rc.bottom - rc.top);
+    }
+    out2[0] = lastWidth;
+    out2[1] = lastHeight;
 }
 
 MC_API int mc_window_is_maximized(void) {

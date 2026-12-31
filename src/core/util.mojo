@@ -178,7 +178,7 @@ def trim_cr(s: String) -> String:
 
 
 def strip_ansi(text: String) -> String:
-    """Strip ANSI/VT escape sequences (CSI, OSC, DCS) and apply CR/BS cleanly."""
+    """Strip ANSI/VT escape sequences (CSI, OSC, DCS), handle clear-screen & CR/BS cleanly."""
     var out = List[Byte]()
     var n = text.byte_length()
     var p = text.unsafe_ptr()
@@ -193,9 +193,17 @@ def strip_ansi(text: String) -> String:
             var nx = Int(p[i])
             if nx == 91:  # '[' CSI
                 i += 1
+                var pstart = i
                 while i < n and not (Int(p[i]) >= 64 and Int(p[i]) <= 126):
                     i += 1
                 if i < n:
+                    var fin = Int(p[i])
+                    # CSI 2J / 3J = Erase Display / Scrollback (cls / clear / ConPTY init)
+                    if fin == 74 and i > pstart:
+                        var param0 = Int(p[pstart])
+                        if param0 == 50 or param0 == 51:  # '2' or '3'
+                            out.clear()
+                            line_start = 0
                     i += 1
             elif nx == 93:  # ']' OSC ... BEL or ESC \
                 i += 1
@@ -242,7 +250,26 @@ def strip_ansi(text: String) -> String:
             continue
         out.append(Byte(c))
         i += 1
-    return bytes_to_string(out)
+    # Trim leading whitespace-only lines produced by ConPTY startup / cursor-home sequences
+    var res = bytes_to_string(out)
+    var rn = res.byte_length()
+    var rp = res.unsafe_ptr()
+    var trim_pos = 0
+    while trim_pos < rn:
+        var nl = trim_pos
+        var all_ws = True
+        while nl < rn and Int(rp[nl]) != 10:
+            var b = Int(rp[nl])
+            if b != 32 and b != 9 and b != 13:
+                all_ws = False
+            nl += 1
+        if all_ws and nl < rn and Int(rp[nl]) == 10:
+            trim_pos = nl + 1
+        else:
+            break
+    if trim_pos > 0:
+        return substr(res, trim_pos, rn)
+    return res
 
 
 def project_initials(name: String) -> String:

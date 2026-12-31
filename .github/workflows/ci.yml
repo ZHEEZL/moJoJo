@@ -25,9 +25,12 @@ jobs:
           $scripts = @(
             'build.ps1',
             'scripts/build_host.ps1',
+            'scripts/build_installer.ps1',
             'scripts/install_mojo.ps1',
             'scripts/package_release.ps1',
-            'scripts/verify_scintilla_consts.ps1'
+            'scripts/test_navigation_ui.ps1',
+            'scripts/verify_scintilla_consts.ps1',
+            'scripts/version.ps1'
           )
           foreach ($s in $scripts) {
             $errors = $null
@@ -63,13 +66,17 @@ jobs:
           $mojoCmd = Get-ChildItem -Path $sdkDir -Recurse -Include 'mojo.cmd','mojo.exe' | Select-Object -First 1
           if (-not $mojoCmd) { throw "mojo.cmd / mojo.exe not found in MOJO_SDK_URL archive" }
           $env:MOJO_CMD = $mojoCmd.FullName
-          .\build.ps1 -Release
-          & $env:MOJO_CMD build -I . tests/test_audit_fixes.mojo -o build/bin/test_audit_fixes.exe -Xlinker build/bin/mojojo_host.lib -O0
-          if ($LASTEXITCODE -ne 0) { throw "Regression test build failed" }
-          & build/bin/test_audit_fixes.exe
-          if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
-          Remove-Item -Force -ErrorAction SilentlyContinue build/bin/test_audit_fixes.exe
-          .\scripts\package_release.ps1 -Version "ci-$($env:GITHUB_RUN_NUMBER)"
+          $ver = & .\scripts\version.ps1
+          .\build.ps1 -Release -Version $ver
+          foreach ($suite in 'test_audit_fixes', 'test_runner', 'test_live', 'test_palette_i18n', 'test_keymap', 'test_scopes', 'test_test_session', 'test_test_history', 'test_debugger', 'test_extra_languages', 'test_pycharm_v11', 'test_pycharm_parity', 'test_update') {
+            $exe = "build/bin/$suite.exe"
+            & $env:MOJO_CMD build -I . "tests/$suite.mojo" -o $exe -Xlinker build/bin/mojojo_host.lib -O0
+            if ($LASTEXITCODE -ne 0) { throw "$suite build failed" }
+            & $exe
+            if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
+            Remove-Item -LiteralPath $exe -Force
+          }
+          .\scripts\package_release.ps1 -Version $ver
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

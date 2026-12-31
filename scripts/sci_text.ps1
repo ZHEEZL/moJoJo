@@ -12,11 +12,12 @@ public static class SciDumpText {
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr p, EnumProc cb, IntPtr l);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder sb, int n);
     [DllImport("user32.dll", EntryPoint="SendMessageW")] public static extern IntPtr Send(IntPtr h, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     public static List<string> Dump(IntPtr main) {
         var r = new List<string>();
         EnumChildWindows(main, (h, l) => {
             var sb = new StringBuilder(64); GetClassNameW(h, sb, 64);
-            if (sb.ToString() == "Scintilla") {
+            if (sb.ToString() == "Scintilla" && IsWindowVisible(h)) {
                 int len = (int)Send(h, 2006, IntPtr.Zero, IntPtr.Zero);
                 var bytes = new byte[len];
                 for (int i = 0; i < len; i++) bytes[i] = (byte)(long)Send(h, 2007, (IntPtr)i, IntPtr.Zero);

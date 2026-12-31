@@ -8,17 +8,24 @@ param(
     [switch]$Release,
     [string]$MojoCmd = '',
     [string]$Optimize = '-O2',
-    [string]$TargetCpu = 'x86-64'
+    [string]$TargetCpu = 'x86-64',
+    [string]$Version = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($Release) { $Optimize = '-O3' }
+$root = $PSScriptRoot
+$versionScript = Join-Path $root 'scripts\version.ps1'
+if ($Version) {
+    $Version = & $versionScript -Version $Version
+} else {
+    $Version = & $versionScript
+}
 if (-not $MojoCmd) {
     if ($env:MOJO_CMD -and (Test-Path $env:MOJO_CMD)) { $MojoCmd = $env:MOJO_CMD }
     elseif ($env:MOJO_HOME -and (Test-Path (Join-Path $env:MOJO_HOME 'mojo.cmd'))) { $MojoCmd = Join-Path $env:MOJO_HOME 'mojo.cmd' }
     elseif (Get-Command mojo.cmd -ErrorAction SilentlyContinue) { $MojoCmd = (Get-Command mojo.cmd).Source }
     elseif (Get-Command mojo.exe -ErrorAction SilentlyContinue) { $MojoCmd = (Get-Command mojo.exe).Source }
 }
-$root = $PSScriptRoot
 $bin = Join-Path $root 'build\bin'
 
 if ($Clean) {
@@ -26,8 +33,8 @@ if ($Clean) {
 }
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 
-# 1) Native host (Win32 + Direct2D + DirectWrite + Scintilla bridge)
-& (Join-Path $root 'scripts\build_host.ps1') -Clean:$Clean
+# 1) Native host (Win32 + Direct2D + DirectWrite + Scintilla bridge) + Win32 icon/version resource
+& (Join-Path $root 'scripts\build_host.ps1') -Clean:$Clean -Version $Version
 if ($LASTEXITCODE -ne 0) { throw 'host build failed' }
 
 if ($HostOnly) { Write-Host 'host only: done'; exit 0 }
@@ -38,6 +45,7 @@ if (-not $MojoCmd -or -not (Test-Path $MojoCmd)) {
 }
 $exe = Join-Path $bin 'moJoJo.exe'
 $lib = Join-Path $bin 'mojojo_host.lib'
+$res = Join-Path $root 'build\obj\mojojo.res'
 Push-Location $root
 try {
     $t0 = Get-Date
@@ -50,11 +58,11 @@ try {
     if ($TargetCpu -and $TargetCpu -ne 'native') {
         $targetArgs += @('--target-cpu', $TargetCpu)
     }
-    $out = & $MojoCmd build 'src\main.mojo' -o $exe @targetArgs -Xlinker $lib -Xlinker '/SUBSYSTEM:WINDOWS' -Xlinker '/ENTRY:mainCRTStartup' $Optimize 2>&1 | Out-String
+    $out = & $MojoCmd build 'src\main.mojo' -o $exe -D "APP_VERSION=$Version" @targetArgs -Xlinker $lib -Xlinker $res -Xlinker '/SUBSYSTEM:WINDOWS' -Xlinker '/ENTRY:mainCRTStartup' $Optimize 2>&1 | Out-String
     $code = $LASTEXITCODE
     $ErrorActionPreference = $prev
     if ($code -ne 0) { Write-Host $out; throw "mojo build failed ($code)" }
-    Write-Host ("app: {0} ({1:N0} bytes, target={2}, {3:N1}s)" -f $exe, (Get-Item $exe).Length, $TargetCpu, ((Get-Date) - $t0).TotalSeconds)
+    Write-Host ("app: {0} ({1:N0} bytes, version={2}, target={3}, {4:N1}s)" -f $exe, (Get-Item $exe).Length, $Version, $TargetCpu, ((Get-Date) - $t0).TotalSeconds)
 } finally { Pop-Location }
 
 # 3) Runtime DLLs next to the exe so it starts from any folder

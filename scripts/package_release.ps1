@@ -1,9 +1,19 @@
 # Packages moJoJo as a portable Windows x64 ZIP release with SHA256SUMS.txt.
 param(
-    [string]$Version = '1.0.0'
+    [string]$Version = '',
+    [switch]$Next
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$versionScript = Join-Path $PSScriptRoot 'version.ps1'
+if ($Version -and $Next) { throw 'Specify either -Version or -Next, not both.' }
+if ($Next) {
+    $Version = & $versionScript -Next
+} elseif ($Version) {
+    $Version = & $versionScript -Version $Version
+} else {
+    $Version = & $versionScript
+}
 $bin = Join-Path $root 'build\bin'
 $relRoot = Join-Path $root 'build\release'
 $pkgDir = Join-Path $relRoot "moJoJo-$Version-win-x64"
@@ -15,7 +25,7 @@ if (-not (Test-Path (Join-Path $bin 'moJoJo.exe'))) {
     throw "moJoJo.exe not found in $bin. Run .\build.ps1 first."
 }
 
-if (Test-Path $relRoot) { Remove-Item -Recurse -Force $relRoot }
+if (Test-Path -LiteralPath $pkgDir) { throw "Package already exists: $pkgDir. Use a clean build directory or a new version." }
 New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 
 $files = @(
@@ -31,7 +41,7 @@ $files = @(
 )
 foreach ($f in $files) {
     $src = Join-Path $bin $f
-    if (Test-Path $src) { Copy-Item -Force $src $pkgDir }
+    Copy-Item -LiteralPath $src -Destination $pkgDir -Force
 }
 Copy-Item -Force (Join-Path $root 'scripts\install_mojo.ps1') (Join-Path $pkgDir 'install_mojo.ps1')
 $fontsSrc = Join-Path $root 'assets\fonts'

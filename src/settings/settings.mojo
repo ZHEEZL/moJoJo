@@ -11,6 +11,7 @@ struct Settings(Movable, Copyable, ImplicitlyCopyable):
     var theme: Int
     var font_size: Int
     var editor_font: String
+    var raw_output: Bool
     var sdk_path: String
     var last_project: String
     var sidebar_open: Bool
@@ -26,6 +27,17 @@ struct Settings(Movable, Copyable, ImplicitlyCopyable):
     var breadcrumbs: Bool  # show editor breadcrumbs bar
     var russian: Bool  # user-selected UI locale, independent of editor syntax
     var menu_bar: Bool  # show classic PyCharm main menu bar
+    var soft_wrap: Bool  # soft-wrap long lines in editor
+    var show_whitespaces: Bool  # show whitespace dots/arrows
+    var show_indent_guides: Bool  # show vertical indentation guides
+    var code_vision: Bool  # show inline usage count annotations
+    var tab_width: Int  # indentation width (2 or 4 spaces)
+    var auto_check_updates: Bool  # check GitHub Releases automatically
+    var auto_download_updates: Bool  # download updates in background when detected
+    var update_channel: Int  # 0 = Stable, 1 = Pre-release (EAP)
+    var ignored_update: String  # skipped version string
+    var last_update_check: Int  # UTC Unix seconds of last check
+    var update_etag: String  # ETag cached from GitHub API
 
 
 def default_settings() -> Settings:
@@ -33,6 +45,7 @@ def default_settings() -> Settings:
         theme=0,
         font_size=13,
         editor_font="JetBrains Mono",
+        raw_output=False,
         sdk_path="",
         last_project="",
         sidebar_open=True,
@@ -48,6 +61,17 @@ def default_settings() -> Settings:
         breadcrumbs=True,
         russian=host.system_ui_russian(),
         menu_bar=False,
+        soft_wrap=False,
+        show_whitespaces=False,
+        show_indent_guides=True,
+        code_vision=True,
+        tab_width=4,
+        auto_check_updates=True,
+        auto_download_updates=False,
+        update_channel=0,
+        ignored_update="",
+        last_update_check=0,
+        update_etag="",
     )
 
 
@@ -57,6 +81,10 @@ def settings_file() -> String:
 
 def session_file() -> String:
     return join(host.fs_config_dir(), "session.cfg")
+
+
+def updated_marker_file() -> String:
+    return join(host.fs_config_dir(), "updated.txt")
 
 
 def _to_int(s: String) -> Int:
@@ -90,6 +118,8 @@ def load_settings() -> Settings:
             if fs > 28:
                 fs = 28
             s.font_size = fs
+        elif key == "raw_output":
+            s.raw_output = _to_int(val) != 0
         elif key == "editor_font":
             s.editor_font = val
         elif key == "sdk_path":
@@ -122,6 +152,29 @@ def load_settings() -> Settings:
             s.russian = val == "ru"
         elif key == "menu_bar":
             s.menu_bar = _to_int(val) != 0
+        elif key == "soft_wrap":
+            s.soft_wrap = _to_int(val) != 0
+        elif key == "show_whitespaces":
+            s.show_whitespaces = _to_int(val) != 0
+        elif key == "show_indent_guides":
+            s.show_indent_guides = _to_int(val) != 0
+        elif key == "code_vision":
+            s.code_vision = _to_int(val) != 0
+        elif key == "tab_width":
+            var tw = _to_int(val)
+            s.tab_width = 2 if tw == 2 else 4
+        elif key == "auto_check_updates":
+            s.auto_check_updates = _to_int(val) != 0
+        elif key == "auto_download_updates":
+            s.auto_download_updates = _to_int(val) != 0
+        elif key == "update_channel":
+            s.update_channel = 1 if _to_int(val) == 1 else 0
+        elif key == "ignored_update":
+            s.ignored_update = str_strip(val)
+        elif key == "last_update_check":
+            s.last_update_check = _to_int(val)
+        elif key == "update_etag":
+            s.update_etag = str_strip(val)
     return s
 
 
@@ -164,6 +217,7 @@ def save_settings(s: Settings) -> None:
     out += "language=" + ("ru" if s.russian else "en") + "\n"
     out += "theme=" + String(s.theme) + "\n"
     out += "font_size=" + String(s.font_size) + "\n"
+    out += "raw_output=" + ("1" if s.raw_output else "0") + "\n"
     out += "editor_font=" + s.editor_font + "\n"
     out += "sdk_path=" + s.sdk_path + "\n"
     out += "last_project=" + s.last_project + "\n"
@@ -179,6 +233,17 @@ def save_settings(s: Settings) -> None:
     out += "minimap=" + (String(1) if s.minimap else String(0)) + "\n"
     out += "breadcrumbs=" + (String(1) if s.breadcrumbs else String(0)) + "\n"
     out += "menu_bar=" + (String(1) if s.menu_bar else String(0)) + "\n"
+    out += "soft_wrap=" + (String(1) if s.soft_wrap else String(0)) + "\n"
+    out += "show_whitespaces=" + (String(1) if s.show_whitespaces else String(0)) + "\n"
+    out += "show_indent_guides=" + (String(1) if s.show_indent_guides else String(0)) + "\n"
+    out += "code_vision=" + (String(1) if s.code_vision else String(0)) + "\n"
+    out += "tab_width=" + String(s.tab_width) + "\n"
+    out += "auto_check_updates=" + (String(1) if s.auto_check_updates else String(0)) + "\n"
+    out += "auto_download_updates=" + (String(1) if s.auto_download_updates else String(0)) + "\n"
+    out += "update_channel=" + String(s.update_channel) + "\n"
+    out += "ignored_update=" + s.ignored_update + "\n"
+    out += "last_update_check=" + String(s.last_update_check) + "\n"
+    out += "update_etag=" + s.update_etag + "\n"
     _ = host.fs_write(settings_file(), out)
 
 
@@ -317,6 +382,7 @@ struct ProjectWorkspace(Movable, Copyable):
     var active: Int
     var expanded: List[String]
     var bookmarks: List[String]  # "path|line|preview"
+    var editor_state: List[String]
 
 
 def empty_project_workspace(project: String = "") -> ProjectWorkspace:
@@ -327,6 +393,7 @@ def empty_project_workspace(project: String = "") -> ProjectWorkspace:
         List[Int](),
         List[Int](),
         0,
+        List[String](),
         List[String](),
         List[String](),
     )
@@ -390,6 +457,8 @@ def save_project_workspace(ws: ProjectWorkspace) -> None:
     for k in range(len(ws.bookmarks)):
         if ws.bookmarks[k].byte_length() > 0:
             out += "bm=" + ws.bookmarks[k] + "\n"
+    for record in ws.editor_state:
+        out += "view=" + record + "\n"
     _ = host.fs_write(workspace_file(ws.project), out)
 
 
@@ -426,6 +495,8 @@ def load_project_workspace(project_root: String) -> ProjectWorkspace:
                             ws.tab_lines.append(ln)
                             ws.tab_cols.append(cl)
                             ws.tab_scrolls.append(sc)
+        elif line.startswith("view="):
+            ws.editor_state.append(substr(line, 5, line.byte_length()))
         elif line.startswith("exp="):
             var ep = substr(line, 4, line.byte_length())
             if ep.byte_length() > 0 and host.fs_is_dir(ep):

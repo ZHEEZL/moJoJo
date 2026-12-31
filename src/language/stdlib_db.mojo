@@ -2,6 +2,8 @@
 
 from std.collections import List
 from src.platform import host
+from src.language.modules import resolve_module, source_module, original_name
+from src.language.scopes import local_scopes, identifier_byte, Scopes, ARG_LABEL
 from src.core.util import substr, split_lines, str_strip, starts_with, str_find, trim_cr
 from src.core.paths import join, dir_name, file_name, ext_lower, stem, path_eq
 from src.language.index import (
@@ -18,7 +20,7 @@ from src.language.index import (
 
 
 def _is_id(c: Int) -> Bool:
-    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+    return identifier_byte(c)
 
 
 def _is_mod_char(c: Int) -> Bool:
@@ -434,51 +436,11 @@ def _path_to_module(root: String, full_path: String) -> String:
     return out
 
 
-def _resolve_mod_file(root: String, cur_path: String, mod_name: String) -> String:
-    var rel = String()
-    var base_dir = root
-    var start = 0
-    if starts_with(mod_name, "."):
-        base_dir = dir_name(cur_path) if cur_path.byte_length() > 0 else root
-        var dots = 0
-        while dots < mod_name.byte_length() and Int(mod_name.unsafe_ptr()[dots]) == 46:
-            dots += 1
-        for _ in range(1, dots):
-            var up = dir_name(base_dir)
-            if up.byte_length() > 0:
-                base_dir = up
-        start = dots
-    for i in range(start, mod_name.byte_length()):
-        var c = Int(mod_name.unsafe_ptr()[i])
-        if c == 46:
-            rel += "\\"
-        else:
-            rel += substr(mod_name, i, i + 1)
-    if rel.byte_length() == 0:
-        return base_dir
-    var c1 = join(base_dir, rel + ".mojo")
-    if host.fs_exists(c1):
-        return c1
-    var c2 = join(base_dir, rel)
-    if host.fs_is_dir(c2):
-        return c2
-    if root.byte_length() > 0:
-        var parent = dir_name(root)
-        if parent.byte_length() > 0:
-            var c3 = join(parent, rel + ".mojo")
-            if host.fs_exists(c3):
-                return c3
-            var c4 = join(parent, rel)
-            if host.fs_is_dir(c4):
-                return c4
-    return ""
-
-
 def _symbols_in_project_module(
     root: String, cur_path: String, mod_name: String, project_syms: List[Symbol]
 ) -> List[Symbol]:
     var out = List[Symbol]()
-    var target = _resolve_mod_file(root, cur_path, mod_name)
+    var target = resolve_module(root, cur_path, mod_name)
     if target.byte_length() == 0:
         return out^
     if host.fs_is_dir(target):
@@ -707,111 +669,56 @@ def _imported_submodules(text: String, parent_pkg: String) -> List[Symbol]:
     return out^
 
 
-def _infer_var_type(text: String, var_name: String, caret_line1: Int) -> String:
-    """Lightweight PyCharm-style local type inference for `var_name.` member completion."""
-    var lines = split_lines(text)
-    var lim = min(len(lines), caret_line1)
-    var best = ""
-    for k in range(lim):
-        var t = str_strip(trim_cr(lines[k]))
-        if t.byte_length() == 0 or Int(t.unsafe_ptr()[0]) == 35:
-            continue
-        # 1) Parameter annotation in def/fn: `(..., var_name: Type, ...)`
-        if starts_with(t, "def ") or starts_with(t, "fn "):
-            var pat = var_name + ":"
-            var p = str_find(t, pat)
-            if p > 0 and not _is_id(Int(t.unsafe_ptr()[p - 1])):
-                var after = str_strip(substr(t, p + pat.byte_length(), t.byte_length()))
-                var e = 0
-                while e < after.byte_length():
-                    var c = Int(after.unsafe_ptr()[e])
-                    if c == 44 or c == 41 or c == 61 or c == 32:
-                        break
-                    e += 1
-                if e > 0:
-                    best = substr(after, 0, e)
-        # 2) `var x: Type` or `var x = Type(...)` or `var x = "..."`
-        var vstart = -1
-        if starts_with(t, "var "):
-            vstart = 4
-        elif starts_with(t, "let "):
-            vstart = 4
-        if vstart > 0:
-            var rest = str_strip(substr(t, vstart, t.byte_length()))
-            if starts_with(rest, var_name):
-                var after_n = substr(rest, var_name.byte_length(), rest.byte_length())
-                if after_n.byte_length() > 0 and not _is_id(Int(after_n.unsafe_ptr()[0])):
-                    var s2 = str_strip(after_n)
-                    if starts_with(s2, ":"):
-                        var ty = str_strip(substr(s2, 1, s2.byte_length()))
-                        var e = 0
-                        while e < ty.byte_length():
-                            var c = Int(ty.unsafe_ptr()[e])
-                            if c == 61 or c == 32 or c == 35:
-                                break
-                            e += 1
-                        if e > 0:
-                            best = substr(ty, 0, e)
-                    elif starts_with(s2, "="):
-                        var rhs = str_strip(substr(s2, 1, s2.byte_length()))
-                        if starts_with(rhs, "\"") or starts_with(rhs, "'") or starts_with(rhs, "f\"") or starts_with(rhs, "String("):
-                            best = "String"
-                        elif starts_with(rhs, "[") or starts_with(rhs, "List"):
-                            best = "List"
-                        elif starts_with(rhs, "Dict"):
-                            best = "Dict"
-                        elif starts_with(rhs, "Set"):
-                            best = "Set"
-                        elif starts_with(rhs, "Optional"):
-                            best = "Optional"
-                        elif starts_with(rhs, "Path("):
-                            best = "Path"
-                        else:
-                            # Constructor call `TypeName(` or `TypeName[`
-                            var e = 0
-                            while e < rhs.byte_length() and _is_id(Int(rhs.unsafe_ptr()[e])):
-                                e += 1
-                            if e > 0 and e < rhs.byte_length():
-                                var nx = Int(rhs.unsafe_ptr()[e])
-                                var fc = Int(rhs.unsafe_ptr()[0])
-                                if (nx == 40 or nx == 91) and fc >= 65 and fc <= 90:
-                                    best = substr(rhs, 0, e)
-    return best
+def _signature_type(sig: String) -> String:
+    var eq = str_find(sig, "=")
+    var colon = str_find(sig, ":")
+    if colon >= 0 and (eq < 0 or colon < eq):
+        var ty = str_strip(substr(sig, colon + 1, sig.byte_length()))
+        var e = 0
+        while e < ty.byte_length() and _is_id(Int(ty.unsafe_ptr()[unsafe_offset=e])):
+            e += 1
+        return substr(ty, 0, e)
+    if eq < 0:
+        return ""
+    var rhs = str_strip(substr(sig, eq + 1, sig.byte_length()))
+    if starts_with(rhs, "\"") or starts_with(rhs, "'") or starts_with(rhs, "f\"") or starts_with(rhs, "r\""):
+        return "String"
+    if starts_with(rhs, "["):
+        return "List"
+    var e = 0
+    while e < rhs.byte_length() and _is_id(Int(rhs.unsafe_ptr()[unsafe_offset=e])):
+        e += 1
+    if 0 < e < rhs.byte_length():
+        var first = Int(rhs.unsafe_ptr()[unsafe_offset=0])
+        var next_c = Int(rhs.unsafe_ptr()[unsafe_offset=e])
+        if 65 <= first <= 90 and (next_c == 40 or next_c == 91):
+            return substr(rhs, 0, e)
+    return ""
 
 
-def _collect_local_vars(text: String, caret_line1: Int) -> List[Symbol]:
-    """Collect local vars and parameters in the enclosing function."""
+def scoped_type(tree: Scopes, name: String, pos: Int) -> String:
+    var idx = tree.lookup(name, pos)
+    if idx >= 0:
+        return _signature_type(tree.locals[idx].signature)
+    return ""
+
+
+def _receiver_type(tree: Scopes, outline: List[Symbol], name: String, pos: Int) -> String:
+    if tree.lookup(name, pos) >= 0:
+        return scoped_type(tree, name, pos)
+    for sym in outline:
+        if sym.depth == 0 and sym.kind == SYM_VAR and sym.name == name:
+            return _signature_type(sym.signature)
+    return ""
+
+
+def _collect_local_vars(text: String, pos: Int) -> List[Symbol]:
     var out = List[Symbol]()
-    var lines = split_lines(text)
-    if caret_line1 < 1 or caret_line1 > len(lines):
-        return out^
-    # Walk upward to find enclosing def/fn header
-    var fn_line = 0
-    for k in range(caret_line1 - 1, -1, -1):
-        var t = str_strip(trim_cr(lines[k]))
-        if starts_with(t, "def ") or starts_with(t, "fn "):
-            fn_line = k
-            break
-    var lim = min(len(lines), caret_line1)
-    for k in range(fn_line, lim):
-        var t = str_strip(trim_cr(lines[k]))
-        if starts_with(t, "var ") or starts_with(t, "let "):
-            var rest = str_strip(substr(t, 4, t.byte_length()))
-            var e = 0
-            while e < rest.byte_length() and _is_id(Int(rest.unsafe_ptr()[e])):
-                e += 1
-            if e > 0:
-                var nm = substr(rest, 0, e)
-                out.append(_sym(nm, SYM_VAR, "local", t, "Local variable."))
-        elif starts_with(t, "for "):
-            var rest = str_strip(substr(t, 4, t.byte_length()))
-            var e = 0
-            while e < rest.byte_length() and _is_id(Int(rest.unsafe_ptr()[e])):
-                e += 1
-            if e > 0:
-                var nm = substr(rest, 0, e)
-                if nm != "_":
-                    out.append(_sym(nm, SYM_VAR, "local", "for " + nm, "Loop variable."))
+    var tree = local_scopes(text)
+    for i in range(len(tree.locals) - 1, -1, -1):
+        var current = tree.locals[i].copy()
+        if tree.lookup(current.name, pos) == i:
+            out.append(Symbol(current.name, SYM_VAR, "local", current.line, current.signature, "", 1))
     return out^
 
 
@@ -998,7 +905,7 @@ def smart_completions(
             _append_unique(out, seen, t_direct, pref, limit)
             var s_direct = _struct_members_in_list(project_syms, qual)
             _append_unique(out, seen, s_direct, pref, limit)
-            var inferred = _infer_var_type(text, qual, caret_line1)
+            var inferred = _receiver_type(local_scopes(text), cur_outline, qual, pos)
             if inferred.byte_length() > 0:
                 var t_inf = type_member_symbols(inferred)
                 _append_unique(out, seen, t_inf, pref, limit)
@@ -1010,7 +917,7 @@ def smart_completions(
 
     # --- 5) General identifier completion
     var pref = substr(text, id_s, pos).lower()
-    var locals = _collect_local_vars(text, caret_line1)
+    var locals = _collect_local_vars(text, pos)
     _append_unique(out, seen, locals, pref, limit)
     var imported = _collect_imported_symbols(text)
     _append_unique(out, seen, imported, pref, limit)
@@ -1035,11 +942,32 @@ def resolve_hover_symbol(
     """
     var empty = Symbol("", 0, "", 0, "", "", 0)
     var n = text.byte_length()
-    if pos_in < 0 or pos_in >= n:
+    if pos_in < 0 or pos_in > n:
         return ("", empty^)
     var word = word_at(text, pos_in)
     if word.byte_length() == 0:
         return ("", empty^)
+
+    var tree = local_scopes(text)
+    var at = tree.at(pos_in)
+    if at < 0 or tree.names[at].binding == ARG_LABEL:
+        return ("", empty^)
+    var idx = tree.names[at].binding
+    if tree.is_local(idx):
+        var decl = tree.locals[idx].copy()
+        return (file_name(cur_path), Symbol(word, SYM_VAR, cur_path, decl.line, decl.signature, "", 1))
+
+    var hit = tree.names[at].copy()
+    if hit.source >= 0:
+        var source = source_module(tree, hit)
+        var original = original_name(tree, hit)
+        var candidates = _symbols_in_project_module(project_root, cur_path, source, project_syms)
+        for sym in candidates:
+            if sym.name == original and sym.line > 0:
+                return (source, sym.copy())
+        for sym in stdlib_module_symbols(source):
+            if sym.name == original:
+                return (source, sym.copy())
 
     # Check if preceded by `<qualifier>.`
     var b = pos_in
@@ -1076,7 +1004,7 @@ def resolve_hover_symbol(
             if sm[k].name == word:
                 return (sm[k].path, sm[k].copy())
         # Check variable type / builtin methods
-        var inferred = _infer_var_type(text, qual, caret_line1)
+        var inferred = _receiver_type(tree, cur_outline, qual, pos_in)
         var tname = inferred if inferred.byte_length() > 0 else qual
         var tm = type_member_symbols(tname)
         for k in range(len(tm)):
@@ -1116,3 +1044,33 @@ def resolve_hover_symbol(
         if mods[k].name == word or _norm_std_mod(mods[k].name) == word:
             return ("std", mods[k].copy())
     return ("", empty^)
+
+
+def render_stdlib_stub(mod_name: String) -> String:
+    """Generate a PyCharm-style read-only Mojo stdlib reference stub for External Libraries."""
+    var out = String("\"\"\"Mojo 1.4 Standard Library — ") + mod_name + "\n\n"
+    var mods = stdlib_modules()
+    for k in range(len(mods)):
+        if mods[k].name == mod_name:
+            out += mods[k].doc + "\n"
+            break
+    out += "\"\"\"\n\n"
+    var syms = stdlib_module_symbols(mod_name)
+    for i in range(len(syms)):
+        var s = syms[i].copy()
+        var sig = s.signature if s.signature.byte_length() > 0 else ("def " + s.name + "(...)")
+        out += sig + ":\n"
+        if s.doc.byte_length() > 0:
+            out += "    \"\"\"" + s.doc + "\"\"\"\n"
+        var mems = type_member_symbols(s.name)
+        if len(mems) > 0:
+            for m in range(len(mems)):
+                var ms = mems[m].copy()
+                out += "    " + ms.signature + ":\n"
+                if ms.doc.byte_length() > 0:
+                    out += "        \"\"\"" + ms.doc + "\"\"\"\n"
+                out += "        ...\n"
+        else:
+            out += "    ...\n"
+        out += "\n"
+    return out^

@@ -3,7 +3,7 @@
 # Usage: sendinput.ps1 -ProcessId 123 -Sequence "ctrl+f|text:Hello|enter|esc"
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
-    [Parameter(Mandatory = $true)][string]$Sequence,
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Sequence,
     [int]$DelayMs = 120
 )
 Add-Type @'
@@ -20,7 +20,11 @@ public static class McInput {
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int MapVirtualKeyW(uint code, uint mapType);
     public const uint KEYUP = 0x0002;
-    public static void Key(byte vk, bool up) { keybd_event(vk, (byte)MapVirtualKeyW(vk, 0), up ? KEYUP : 0, UIntPtr.Zero); }
+    public static void Key(byte vk, bool up) {
+        // Distinguish the navigation cluster from the numeric keypad with Num Lock on.
+        uint flags = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E ? 1u : 0u;
+        keybd_event(vk, (byte)MapVirtualKeyW(vk, 0), flags | (up ? KEYUP : 0), UIntPtr.Zero);
+    }
     public static void Chord(byte[] mods, byte vk) {
         foreach (var m in mods) Key(m, false);
         Key(vk, false); Key(vk, true);
@@ -78,6 +82,11 @@ for ($i = 0; $i -lt 5 -and -not $ok; $i++) {
 if (-not $ok) { throw "could not bring pid $ProcessId to the foreground" }
 
 $VK = @{ space = 0x20; ctrl = 0x11; shift = 0x10; alt = 0x12; enter = 0x0D; esc = 0x1B; tab = 0x09; backspace = 0x08; delete = 0x2E; f2 = 0x71; f3 = 0x72; f5 = 0x74; f12 = 0x7B; period = 0xBE; comma = 0xBC; down = 0x28; up = 0x26; left = 0x25; right = 0x27; home = 0x24; end = 0x23 }
+$VK['f4'] = 0x73
+$VK['f7'] = 0x76
+$VK['f8'] = 0x77
+$VK['f9'] = 0x78
+$VK['insert'] = 0x2D
 foreach ($tok in $Sequence.Split('|')) {
     $tok = $tok.Trim()
     if (-not $tok) { continue }

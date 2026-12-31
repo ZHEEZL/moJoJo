@@ -134,7 +134,7 @@ def _expect_for(word: String) -> Int:
     return 0
 
 
-def _is_keyword(word: String) -> Bool:
+def is_mojo_keyword(word: String) -> Bool:
     if word == "def" or word == "fn" or word == "struct" or word == "trait" or word == "enum":
         return True
     if word == "alias" or word == "var" or word == "let" or word == "ref" or word == "read":
@@ -188,7 +188,22 @@ def _is_str_prefix(c: Int) -> Bool:
     return c == 102 or c == 70 or c == 114 or c == 82 or c == 98 or c == 66 or c == 117 or c == 85
 
 
+struct NameScan(Movable):
+    """Byte offsets of code references before scope and import resolution."""
+    var enabled: Bool
+    var positions: List[Int]
+
+    def __init__(out self, enabled: Bool = True):
+        self.enabled = enabled
+        self.positions = List[Int]()
+
+
 def lex(text: String) -> LexResult:
+    var names = NameScan(False)
+    return lex_names(text, names)
+
+
+def lex_names(text: String, mut names: NameScan) -> LexResult:
     var starts = List[Int32]()
     var lengths = List[Int32]()
     var styles = List[Int32]()
@@ -198,6 +213,7 @@ def lex(text: String) -> LexResult:
     var line_count = 1
     var at_line_start = True
     var expect = 0
+    var binding = False
 
     while i < n:
         var c = Int(p[i])
@@ -205,6 +221,7 @@ def lex(text: String) -> LexResult:
             line_count += 1
             at_line_start = True
             expect = 0
+            binding = False
             i += 1
             continue
         if c == 32 or c == 9 or c == 13:
@@ -218,6 +235,7 @@ def lex(text: String) -> LexResult:
             i = j
             at_line_start = False
             expect = 0
+            binding = False
             continue
         # Prefixed string literals: f"...", r"...", b"...", fr"..."
         var str_off = 0
@@ -258,6 +276,7 @@ def lex(text: String) -> LexResult:
             i = j
             at_line_start = False
             expect = 0
+            binding = False
             continue
         if _is_digit(c):
             var j = i + 1
@@ -273,6 +292,7 @@ def lex(text: String) -> LexResult:
             i = j
             at_line_start = False
             expect = 0
+            binding = False
             continue
         if c == 64 and at_line_start:  # decorator
             var j = i + 1
@@ -282,6 +302,7 @@ def lex(text: String) -> LexResult:
             i = j
             at_line_start = False
             expect = 0
+            binding = False
             continue
         if _is_alpha(c) or c >= 128:
             var j = i
@@ -296,7 +317,7 @@ def lex(text: String) -> LexResult:
                 style = ST_TYPE
             elif word == "self" or word == "Self":
                 style = ST_SELF
-            elif _is_keyword(word):
+            elif is_mojo_keyword(word):
                 style = ST_KEYWORD
                 next_expect = _expect_for(word)
             elif _is_builtin_type(word):
@@ -306,6 +327,12 @@ def lex(text: String) -> LexResult:
                 if first >= 65 and first <= 90:
                     style = ST_TYPE
             _add(starts, lengths, styles, i, j - i, style)
+            if names.enabled:
+                # The lexer already skipped strings, comments and literal prefixes.
+                # Import targets count as references. Binding names do not.
+                if expect == 0 and not binding and style != ST_KEYWORD:
+                    names.positions.append(i)
+                binding = word == "var" or word == "let" or word == "as" or word == "for"
             expect = next_expect
             i = j
             at_line_start = False
@@ -319,6 +346,7 @@ def lex(text: String) -> LexResult:
             i = j
             at_line_start = False
             expect = 0
+            binding = False
             continue
         at_line_start = False
         expect = 0

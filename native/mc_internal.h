@@ -128,7 +128,10 @@ struct McState {
     bool welcomeVisible = false;
     HMODULE sciMod = nullptr;
     HWND sci = nullptr;
-    HWND sci2 = nullptr;      // split view sharing the document
+    // Byte offsets of the original Find selection in the active document.
+    int findStart = -1;
+    int findEnd = -1;
+    HWND sci2 = nullptr;      // inactive pane, optionally sharing the active document
     HWND sci3 = nullptr;      // minimap sharing the document
     int sciTarget = 0;        // 0 = main, 1 = split, 2 = minimap
     bool popupVisible = false;
@@ -181,3 +184,10 @@ std::string mc_wide_to_utf8(const wchar_t* s, int len = -1);
 
 // Process subsystem init (mc_sys.cpp).
 void mc_procs_init();
+
+// A suspended IDE-owned child with the same isolated handles as Run.
+struct DebugChild {
+    HANDLE process = nullptr, thread = nullptr, job = nullptr, output = nullptr;
+    bool launch(const std::wstring& exe, const std::wstring& cwd);
+    ~DebugChild();
+};

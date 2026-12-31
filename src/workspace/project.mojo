@@ -15,7 +15,7 @@ struct TreeRow(Movable, Copyable, ImplicitlyCopyable):
     var expanded: Bool
 
 
-def _is_hidden(name: String) -> Bool:
+def is_hidden_entry(name: String) -> Bool:
     if name.byte_length() == 0:
         return True
     if Int(name.unsafe_ptr()[0]) == 46:
@@ -54,7 +54,7 @@ def _scan(
             continue
         var kind = Int(line.unsafe_ptr()[0])
         var name = substr(line, 2, line.byte_length())
-        if _is_hidden(name):
+        if is_hidden_entry(name):
             continue
         var full = join(dir, name)
         var is_dir = kind == 68  # 'D'

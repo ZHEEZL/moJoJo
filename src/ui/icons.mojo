@@ -64,6 +64,25 @@ comptime ICON_GIT_PULL = 54
 comptime ICON_GIT_PUSH = 55
 comptime ICON_TODO = 56
 comptime ICON_BOOKMARKS = 57
+comptime ICON_LIGHTBULB = 58
+comptime ICON_QUICKFIX = 59
+comptime ICON_REFACTOR = 60
+comptime ICON_DOC = 61
+comptime ICON_TARGET = 62
+comptime ICON_COLLAPSE_ALL = 63
+comptime ICON_PIN = 64
+comptime ICON_TEST = 65
+comptime ICON_RERUN = 66
+comptime ICON_HISTORY = 67
+comptime ICON_LIBRARY = 68
+comptime ICON_UPDATE = 69
+comptime ICON_DEBUG = 70
+comptime ICON_BREAKPOINTS = 71
+comptime ICON_MUTE_BP = 72
+
+
+def _icon_alpha(color: UInt32, alpha: UInt32) -> UInt32:
+    return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24)
 
 
 def _is_dark(bg: UInt32) -> Bool:
@@ -486,6 +505,79 @@ def draw_icon(c: Canvas, icon: Int, cx: Int, cy: Int, size: Int, color: UInt32) 
         # PyCharm 2025 ExpUI Bookmarks toolwindow (expui/toolwindows/bookmarks.svg)
         var d = "M8.31216 11.5622L7.99943 11.3115L7.6867 11.5622L4.31273 14.2669C3.98543 14.5292 3.5 14.2962 3.5 13.8767V3.5C3.5 2.67157 4.17157 2 5 2H10.9989C11.8273 2 12.4989 2.67157 12.4989 3.5V13.8767C12.4989 14.2962 12.0134 14.5292 11.6861 14.2669L8.31216 11.5622Z"
         c.svg_path(d, ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_LIGHTBULB:
+        # PyCharm 2025 ExpUI Intention Lightbulb (16x16 smooth glass dome + base threads)
+        var bulb = "M3.5 6.0C3.5 3.515 5.515 1.5 8.0 1.5C10.485 1.5 12.5 3.515 12.5 6.0C12.5 7.75 11.45 8.85 10.55 9.75C10.18 10.12 10.0 10.52 10.0 11.0H6.0C6.0 10.52 5.82 10.12 5.45 9.75C4.55 8.85 3.5 7.75 3.5 6.0Z"
+        c.svg_path(bulb, ox, oy, s, _icon_alpha(color, 46), 0.0, True, False)
+        c.svg_path(bulb, ox, oy, s, color, sw, False, False)
+        c.svg_path("M6.0 12.8H10.0M6.8 14.6H9.2", ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_QUICKFIX:
+        # Crisp ExpUI Quick-Fix lightning bolt (16x16)
+        var bolt = "M9.3 1.4L3.3 8.9H7.6L6.7 14.6L12.7 7.1H8.4L9.3 1.4Z"
+        c.svg_path(bolt, ox, oy, s, _icon_alpha(color, 72), 0.0, True, False)
+        c.svg_path(bolt, ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_REFACTOR:
+        # Crisp ExpUI bidirectional transform / refactor arrows (16x16)
+        var arrows = "M2.8 5.4H12.8M10.1 2.7L12.8 5.4L10.1 8.1M13.2 10.6H3.2M5.9 7.9L3.2 10.6L5.9 13.3"
+        c.svg_path(arrows, ox, oy, s, color, sw * Float32(1.05), False, False)
+
+    elif icon == ICON_DOC:
+        # Crisp ExpUI documentation / docstring card (16x16)
+        _svg_rect(c, ox, oy, sc, 2.5, 1.8, 11.0, 12.4, _icon_alpha(color, 30), 1.8, 0.0)
+        _svg_rect(c, ox, oy, sc, 2.5, 1.8, 11.0, 12.4, color, 1.8, sw)
+        c.svg_path("M5.1 5.4H10.9M5.1 8.0H10.9M5.1 10.6H8.6", ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_TARGET:
+        # PyCharm ExpUI Select Opened File crosshair (expui/general/locate.svg)
+        _svg_circle(c, ox, oy, sc, 8.0, 8.0, 4.5, color, sw)
+        _svg_circle(c, ox, oy, sc, 8.0, 8.0, 1.2, color, 0.0)
+        c.svg_path("M8 1.5V3.5M8 12.5V14.5M1.5 8H3.5M12.5 8H14.5", ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_COLLAPSE_ALL:
+        # PyCharm ExpUI Collapse All (expui/general/collapseAll.svg)
+        c.svg_path("M5 3.5L8 6.5L11 3.5M5 12.5L8 9.5L11 12.5", ox, oy, s, color, sw * Float32(1.1), False, False)
+
+    elif icon == ICON_PIN:
+        # PyCharm ExpUI Pinned Tab pin icon (16x16)
+        c.svg_path("M5.5 2.5H10.5L9.8 7.0L12.0 9.0H4.0L6.2 7.0L5.5 2.5Z", ox, oy, s, _icon_alpha(color, 60), 0.0, True, False)
+        c.svg_path("M5.5 2.5H10.5L9.8 7.0L12.0 9.0H4.0L6.2 7.0L5.5 2.5ZM8.0 9.0V14.2", ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_TEST:
+        # PyCharm ExpUI Test Runner flask/beaker (16x16)
+        c.svg_path("M6.0 2.0H10.0M6.8 2.0V6.2L3.2 12.6C2.8 13.3 3.3 14.2 4.1 14.2H11.9C12.7 14.2 13.2 13.3 12.8 12.6L9.2 6.2V2.0", ox, oy, s, color, sw, False, False)
+        c.svg_path("M4.9 10.2H11.1", ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_RERUN:
+        # PyCharm ExpUI Rerun circular arrow + play triangle
+        c.svg_path("M13.2 8.0C13.2 10.9 10.9 13.2 8.0 13.2C5.1 13.2 2.8 10.9 2.8 8.0C2.8 5.1 5.1 2.8 8.0 2.8C9.8 2.8 11.4 3.7 12.3 5.1M12.6 2.3V5.4H9.5", ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_BREAKPOINTS:
+        _svg_circle(c, ox, oy, sc, 4.0, 4.5, 2.1, color, sw)
+        _svg_circle(c, ox, oy, sc, 4.0, 11.5, 2.1, color, sw)
+        c.svg_path("M9 4.5H15M9 11.5H15", ox, oy, s, color, sw, False, False)
+    elif icon == ICON_MUTE_BP:
+        _svg_circle(c, ox, oy, sc, 8.0, 8.0, 5.2, color, sw)
+        c.svg_path("M1 1L15 15", ox, oy, s, color, sw, False, False)
+    elif icon == ICON_DEBUG:
+        c.svg_path("M4 7Q4 4 8 4Q12 4 12 7V10Q12 14 8 14Q4 14 4 10ZM5 1L7 4M11 1L9 4M4 7H12M8 7V14M1 4L4 6M15 4L12 6M1 9H4M12 9H15M1 14L4 12M15 14L12 12", ox, oy, s, color, sw, False, False)
+    elif icon == ICON_HISTORY:
+        # PyCharm ExpUI Recent / History clock icon (16x16)
+        _svg_circle(c, ox, oy, sc, 8.0, 8.0, 5.8, color, sw)
+        c.svg_path("M8.0 4.8V8.2L10.6 9.8", ox, oy, s, color, sw, False, False)
+
+    elif icon == ICON_LIBRARY:
+        # PyCharm ExpUI External Libraries stacked books (16x16)
+        _svg_rect(c, ox, oy, sc, 2.2, 2.5, 3.0, 11.0, color, 0.7, sw)
+        _svg_rect(c, ox, oy, sc, 6.5, 2.5, 3.0, 11.0, color, 0.7, sw)
+        _svg_rect(c, ox, oy, sc, 10.8, 2.5, 3.0, 11.0, color, 0.7, sw)
+
+    elif icon == ICON_UPDATE:
+        # PyCharm ExpUI IDE Update download-to-tray icon (16x16)
+        c.svg_path("M8.0 2.2V10.4M4.8 7.4L8.0 10.6L11.2 7.4", ox, oy, s, color, sw, False, False)
+        c.svg_path("M2.6 11.2V12.6C2.6 13.2 3.0 13.6 3.6 13.6H12.4C13.0 13.6 13.4 13.2 13.4 12.6V11.2", ox, oy, s, color, sw, False, False)
 
     else:
         _svg_circle(c, ox, oy, sc, 8.0, 8.0, 4.5, color, sw)

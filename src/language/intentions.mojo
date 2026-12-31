@@ -26,6 +26,10 @@ comptime INT_TOGGLE_DEF_FN = 2
 comptime INT_ADD_DOCSTRING = 3
 comptime INT_OPTIMIZE_IMPORTS = 4
 comptime INT_WRAP_TRY = 5
+comptime INT_QUICK_REPLACE_LINE = 6
+comptime INT_MOJO_INVERT_IF = 7
+comptime INT_MOJO_ADD_TYPE = 8
+comptime INT_MOJO_ADD_RETURN_NONE = 9
 
 # C / C++ / Header intention kinds
 comptime INT_C_AUTO_INCLUDE = 10
@@ -50,8 +54,33 @@ struct Intention(Movable, Copyable, ImplicitlyCopyable):
     var title: String
     var subtitle: String
     var kind: Int
-    var payload: String   # e.g. import/include statement or fix text
-    var diag_idx: Int     # index in diags when kind == INT_FIXIT
+    var payload: String   # e.g. import/include statement, "<line1>|<new_line>", or fix text
+    var diag_idx: Int     # index in diags when this action fixes a diagnostic (>= 0)
+
+
+def is_quickfix_intention(it: Intention) -> Bool:
+    """True when the intention directly fixes a compiler/static diagnostic."""
+    return it.kind == INT_FIXIT or it.diag_idx >= 0
+
+
+def intention_subtitle_is_code(it: Intention) -> Bool:
+    """True when the subtitle carries code/diff preview rather than human prose."""
+    if (
+        it.kind == INT_AUTO_IMPORT
+        or it.kind == INT_C_AUTO_INCLUDE
+        or it.kind == INT_C_ADD_HEADER_GUARD
+        or it.kind == INT_C_CONVERT_GUARD
+        or it.kind == INT_MOJO_ADD_TYPE
+    ):
+        return True
+    if it.kind == INT_QUICK_REPLACE_LINE:
+        return (
+            str_find(it.subtitle, " → ") >= 0
+            or starts_with(it.subtitle, "def ")
+            or starts_with(it.subtitle, "fn ")
+            or starts_with(it.subtitle, "var ")
+        )
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -820,6 +849,704 @@ def _collect_c_intentions(
     return out^
 
 
+# ---------------------------------------------------------------------------
+# Smart Mojo diagnostic Quick-Fix synthesis & code helpers
+# ---------------------------------------------------------------------------
+
+def _has_title(items: List[Intention], title: String) -> Bool:
+    for i in range(len(items)):
+        if items[i].title == title:
+            return True
+    return False
+
+
+def _extract_quoted_after(s: String, marker: String) -> String:
+    var idx = str_find(s, marker)
+    if idx < 0:
+        return String()
+    var pos = idx + marker.byte_length()
+    var n = s.byte_length()
+    var p = s.unsafe_ptr()
+    while pos < n and Int(p[pos]) != 39:
+        pos += 1
+    if pos >= n:
+        return String()
+    var start = pos + 1
+    var end = start
+    while end < n and Int(p[end]) != 39:
+        end += 1
+    if end <= start or end >= n:
+        return String()
+    return substr(s, start, end)
+
+
+def _extract_convert_types(msg: String) -> Tuple[String, String]:
+    """Extract (from_type, to_type) from Mojo conversion error diagnostics."""
+    var a = _extract_quoted_after(msg, "cannot implicitly convert ")
+    if a.byte_length() > 0:
+        var b = _extract_quoted_after(msg, " value to ")
+        if b.byte_length() > 0:
+            return (a, b)
+    a = _extract_quoted_after(msg, "cannot convert ")
+    if a.byte_length() > 0:
+        var b = _extract_quoted_after(msg, " value to ")
+        if b.byte_length() == 0:
+            b = _extract_quoted_after(msg, " to ")
+        if b.byte_length() > 0:
+            return (a, b)
+    a = _extract_quoted_after(msg, "cannot be converted from ")
+    if a.byte_length() > 0:
+        var b = _extract_quoted_after(msg, " to ")
+        if b.byte_length() > 0:
+            return (a, b)
+    return (String(), String())
+
+
+def _normalize_mojo_type(raw: String) -> String:
+    if raw == "IntLiteral" or starts_with(raw, "IntLiteral["):
+        return "Int"
+    if raw == "FloatLiteral" or starts_with(raw, "FloatLiteral["):
+        return "Float64"
+    if raw == "StringLiteral" or starts_with(raw, "StringLiteral["):
+        return "String"
+    if raw == "SIMD[DType.float64, 1]":
+        return "Float64"
+    if raw == "SIMD[DType.float32, 1]":
+        return "Float32"
+    if raw == "SIMD[DType.int64, 1]":
+        return "Int64"
+    if raw == "SIMD[DType.int32, 1]":
+        return "Int32"
+    if raw == "SIMD[DType.uint64, 1]":
+        return "UInt64"
+    if raw == "SIMD[DType.uint32, 1]":
+        return "UInt32"
+    if raw == "SIMD[DType.bool, 1]":
+        return "Bool"
+    return raw
+
+
+def _is_simple_ctor_type(ty: String) -> Bool:
+    var n = ty.byte_length()
+    if n == 0 or ty == "None" or ty == "AnyType" or ty == "Movable" or ty == "Copyable":
+        return False
+    var p = ty.unsafe_ptr()
+    var c0 = Int(p[0])
+    if not ((c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122) or c0 == 95):
+        return False
+    for i in range(1, n):
+        if not _is_ident_byte(Int(p[i])):
+            return False
+    return True
+
+
+def _split_mojo_comment(raw_line: String) -> Tuple[String, String]:
+    """Split line into (code_part, comment_part) respecting string literals."""
+    var n = raw_line.byte_length()
+    var p = raw_line.unsafe_ptr()
+    var in_dq = False
+    var in_sq = False
+    for i in range(n):
+        var c = Int(p[i])
+        if not in_sq and c == 34 and (i == 0 or Int(p[i - 1]) != 92):
+            in_dq = not in_dq
+        elif not in_dq and c == 39 and (i == 0 or Int(p[i - 1]) != 92):
+            in_sq = not in_sq
+        elif not in_dq and not in_sq and c == 35:
+            return (substr(raw_line, 0, i), substr(raw_line, i, n))
+    return (raw_line, String())
+
+
+def _extract_expr_span_at(line: String, col0: Int) -> Tuple[Int, Int]:
+    """Extract the expression span starting near 0-based `col0` on `line`."""
+    var n = line.byte_length()
+    if n == 0:
+        return (-1, -1)
+    var s = col0
+    if s < 0:
+        s = 0
+    if s >= n:
+        return (-1, -1)
+    var p = line.unsafe_ptr()
+    while s < n and (Int(p[s]) == 32 or Int(p[s]) == 9):
+        s += 1
+    if s >= n:
+        return (-1, -1)
+    var depth = 0
+    var in_dq = False
+    var in_sq = False
+    var i = s
+    while i < n:
+        var c = Int(p[i])
+        if in_dq:
+            if c == 34 and (i == s or Int(p[i - 1]) != 92):
+                in_dq = False
+            i += 1
+            continue
+        if in_sq:
+            if c == 39 and (i == s or Int(p[i - 1]) != 92):
+                in_sq = False
+            i += 1
+            continue
+        if c == 34:
+            in_dq = True
+            i += 1
+            continue
+        if c == 39:
+            in_sq = True
+            i += 1
+            continue
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+            i += 1
+            continue
+        if c == 41 or c == 93 or c == 125:
+            if depth == 0:
+                break
+            depth -= 1
+            i += 1
+            continue
+        if depth == 0 and (c == 44 or c == 58 or c == 35 or c == 59):
+            break
+        i += 1
+    var e = i
+    while e > s and (Int(p[e - 1]) == 32 or Int(p[e - 1]) == 9):
+        e -= 1
+    if e <= s:
+        return (-1, -1)
+    return (s, e)
+
+
+def _replace_type_annot_before_eq(
+    raw_line: String, col0: Int, old_ty: String, new_ty: String
+) -> Tuple[String, String]:
+    """On `iters: String = 1_000_000` or `var x: String = 42`, replace `: <old_ty>` with `: <new_ty>`."""
+    var n = raw_line.byte_length()
+    if n == 0 or old_ty.byte_length() == 0 or new_ty.byte_length() == 0 or old_ty == new_ty:
+        return (String(), String())
+    var p = raw_line.unsafe_ptr()
+    var scan = col0
+    if scan > n:
+        scan = n
+    # Walk backward from diagnostic column to find the '=' of this default/assignment.
+    var eq = -1
+    var depth = 0
+    var i = scan - 1
+    while i >= 0:
+        var c = Int(p[i])
+        if c == 41 or c == 93 or c == 125:
+            depth += 1
+        elif c == 40 or c == 91 or c == 123:
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and c == 44:
+            break
+        elif depth == 0 and c == 61:
+            var prev = Int(p[i - 1]) if i > 0 else 0
+            var nxt = Int(p[i + 1]) if i + 1 < n else 0
+            if prev != 61 and nxt != 61 and prev != 33 and prev != 60 and prev != 62:
+                eq = i
+                break
+        i -= 1
+    if eq <= 1:
+        return (String(), String())
+    # Find start of parameter/var declaration segment before '=' (stopping at ',' or '(' or line start)
+    var seg_start = eq - 1
+    depth = 0
+    while seg_start >= 0:
+        var c = Int(p[seg_start])
+        if c == 41 or c == 93 or c == 125:
+            depth += 1
+        elif c == 40 or c == 91 or c == 123:
+            if depth == 0:
+                seg_start += 1
+                break
+            depth -= 1
+        elif depth == 0 and c == 44:
+            seg_start += 1
+            break
+        seg_start -= 1
+    if seg_start < 0:
+        seg_start = 0
+    # Find top-level ':' inside [seg_start, eq)
+    var colon = -1
+    depth = 0
+    for k in range(seg_start, eq):
+        var c = Int(p[k])
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            if depth > 0:
+                depth -= 1
+        elif depth == 0 and c == 58:
+            colon = k
+            break
+    if colon < seg_start:
+        return (String(), String())
+    var ty_s = colon + 1
+    while ty_s < eq and (Int(p[ty_s]) == 32 or Int(p[ty_s]) == 9):
+        ty_s += 1
+    var ty_e = eq
+    while ty_e > ty_s and (Int(p[ty_e - 1]) == 32 or Int(p[ty_e - 1]) == 9):
+        ty_e -= 1
+    if substr(raw_line, ty_s, ty_e) != old_ty:
+        return (String(), String())
+    var new_line = substr(raw_line, 0, ty_s) + new_ty + substr(raw_line, ty_e, n)
+    var decl_lhs = str_strip(substr(raw_line, seg_start, colon))
+    var preview = decl_lhs + ": " + old_ty + " → " + decl_lhs + ": " + new_ty
+    return (new_line, preview)
+
+
+def _find_enclosing_def_line(lines: List[String], idx0: Int) -> Int:
+    """Return 0-based line index of enclosing `def`/`fn` header, or -1."""
+    if idx0 < 0 or idx0 >= len(lines):
+        return -1
+    var cur_raw = trim_cr(lines[idx0])
+    var cur_t = str_strip(cur_raw)
+    if starts_with(cur_t, "def ") or starts_with(cur_t, "fn "):
+        return idx0
+    var cur_ind = _indent_count(cur_raw)
+    var k = idx0 - 1
+    while k >= 0:
+        var r = trim_cr(lines[k])
+        var t = str_strip(r)
+        if t.byte_length() == 0 or starts_with(t, "#"):
+            k -= 1
+            continue
+        var ind = _indent_count(r)
+        if ind < cur_ind:
+            if starts_with(t, "def ") or starts_with(t, "fn "):
+                return k
+            if starts_with(t, "struct ") or starts_with(t, "trait "):
+                return -1
+            cur_ind = ind
+        k -= 1
+    return -1
+
+
+def _extract_mojo_def_name(raw_line: String) -> String:
+    var t = str_strip(raw_line)
+    var rest = String()
+    if starts_with(t, "def "):
+        rest = str_strip(substr(t, 4, t.byte_length()))
+    elif starts_with(t, "fn "):
+        rest = str_strip(substr(t, 3, t.byte_length()))
+    else:
+        return String()
+    var end = 0
+    while end < rest.byte_length() and _is_ident_byte(Int(rest.unsafe_ptr()[end])):
+        end += 1
+    return substr(rest, 0, end)
+
+
+def _find_def_sig_tail(code: String) -> Tuple[Int, Int]:
+    """Find (arrow_pos, colon_pos) at top level AFTER the parameter list `(...)` of a def/fn line."""
+    var lp = str_find(code, "(")
+    if lp < 0:
+        return (-1, -1)
+    var n = code.byte_length()
+    var p = code.unsafe_ptr()
+    var depth = 0
+    var rp = -1
+    var in_dq = False
+    var in_sq = False
+    for i in range(lp, n):
+        var c = Int(p[i])
+        if not in_sq and c == 34 and (i == lp or Int(p[i - 1]) != 92):
+            in_dq = not in_dq
+        elif not in_dq and c == 39 and (i == lp or Int(p[i - 1]) != 92):
+            in_sq = not in_sq
+        elif not in_dq and not in_sq:
+            if c == 40 or c == 91:
+                depth += 1
+            elif c == 41 or c == 93:
+                depth -= 1
+                if depth == 0 and c == 41:
+                    rp = i
+                    break
+    if rp < 0:
+        return (-1, -1)
+    var arrow = -1
+    var colon = -1
+    var bdepth = 0
+    for i in range(rp + 1, n):
+        var c = Int(p[i])
+        if c == 40 or c == 91 or c == 123:
+            bdepth += 1
+        elif c == 41 or c == 93 or c == 125:
+            if bdepth > 0:
+                bdepth -= 1
+        elif bdepth == 0:
+            if arrow < 0 and c == 45 and i + 1 < n and Int(p[i + 1]) == 62:
+                arrow = i
+            elif c == 58:
+                colon = i
+                break
+    return (arrow, colon)
+
+
+def _def_has_raises(raw_line: String) -> Bool:
+    var parts = _split_mojo_comment(raw_line)
+    var code = parts[0]
+    var tail = _find_def_sig_tail(code)
+    var colon = tail[1]
+    if colon < 0:
+        return False
+    var lp = str_find(code, "(")
+    if lp < 0:
+        return False
+    var rp = -1
+    var depth = 0
+    for i in range(lp, colon):
+        var c = Int(code.unsafe_ptr()[i])
+        if c == 40 or c == 91:
+            depth += 1
+        elif c == 41 or c == 93:
+            depth -= 1
+            if depth == 0 and c == 41:
+                rp = i
+                break
+    if rp < 0:
+        return False
+    var between = substr(code, rp + 1, tail[0] if tail[0] >= 0 else colon)
+    return _contains_token_outside_str_comment(between, "raises")
+
+
+def _add_raises_to_def_line(raw_line: String) -> String:
+    if _def_has_raises(raw_line):
+        return String()
+    var parts = _split_mojo_comment(raw_line)
+    var code = parts[0]
+    var cmt = parts[1]
+    var tail = _find_def_sig_tail(code)
+    var arrow = tail[0]
+    var colon = tail[1]
+    if colon < 0:
+        return String()
+    var ins = arrow if arrow >= 0 else colon
+    var left = substr(code, 0, ins)
+    while left.byte_length() > 0 and Int(left.unsafe_ptr()[left.byte_length() - 1]) == 32:
+        left = substr(left, 0, left.byte_length() - 1)
+    var right = substr(code, ins, code.byte_length())
+    var sep = " " if arrow >= 0 else ""
+    return left + " raises" + sep + right + cmt
+
+
+def _remove_raises_from_def_line(raw_line: String) -> String:
+    if not _def_has_raises(raw_line):
+        return String()
+    var parts = _split_mojo_comment(raw_line)
+    var code = parts[0]
+    var cmt = parts[1]
+    var tail = _find_def_sig_tail(code)
+    var colon = tail[1]
+    if colon < 0:
+        return String()
+    var idx = str_find(code, " raises")
+    if idx < 0 or idx >= colon:
+        return String()
+    return substr(code, 0, idx) + substr(code, idx + 7, code.byte_length()) + cmt
+
+
+def _replace_def_return_type(raw_line: String, old_ty: String, new_ty: String) -> Tuple[String, String]:
+    if old_ty == new_ty or old_ty.byte_length() == 0 or new_ty.byte_length() == 0:
+        return (String(), String())
+    var parts = _split_mojo_comment(raw_line)
+    var code = parts[0]
+    var cmt = parts[1]
+    var tail = _find_def_sig_tail(code)
+    var arrow = tail[0]
+    var colon = tail[1]
+    if arrow < 0 or colon <= arrow + 2:
+        return (String(), String())
+    var s = arrow + 2
+    var p = code.unsafe_ptr()
+    while s < colon and (Int(p[s]) == 32 or Int(p[s]) == 9):
+        s += 1
+    var e = colon
+    while e > s and (Int(p[e - 1]) == 32 or Int(p[e - 1]) == 9):
+        e -= 1
+    if substr(code, s, e) != old_ty:
+        return (String(), String())
+    var nl = substr(code, 0, s) + new_ty + substr(code, e, code.byte_length()) + cmt
+    return (nl, "-> " + old_ty + " → -> " + new_ty)
+
+
+def _add_return_none_to_def_line(raw_line: String) -> String:
+    var nm = _extract_mojo_def_name(raw_line)
+    if nm == "__init__" or nm == "__del__" or nm == "__copyinit__" or nm == "__moveinit__":
+        return String()
+    var parts = _split_mojo_comment(raw_line)
+    var code = parts[0]
+    var cmt = parts[1]
+    var tail = _find_def_sig_tail(code)
+    if tail[0] >= 0 or tail[1] < 0:
+        return String()
+    var colon = tail[1]
+    var left = substr(code, 0, colon)
+    while left.byte_length() > 0 and Int(left.unsafe_ptr()[left.byte_length() - 1]) == 32:
+        left = substr(left, 0, left.byte_length() - 1)
+    return left + " -> None" + substr(code, colon, code.byte_length()) + cmt
+
+
+def _add_mut_to_param_in_def(raw_line: String, pname: String) -> String:
+    """In `def bar(x: Int):`, change `x: Int` -> `mut x: Int`."""
+    if pname.byte_length() == 0:
+        return String()
+    var lp = str_find(raw_line, "(")
+    if lp < 0:
+        return String()
+    var n = raw_line.byte_length()
+    var p = raw_line.unsafe_ptr()
+    var depth = 0
+    var rp = -1
+    for i in range(lp, n):
+        var c = Int(p[i])
+        if c == 40 or c == 91:
+            depth += 1
+        elif c == 41 or c == 93:
+            depth -= 1
+            if depth == 0 and c == 41:
+                rp = i
+                break
+    if rp <= lp + 1:
+        return String()
+    var seg_start = lp + 1
+    depth = 0
+    for i in range(lp + 1, rp + 1):
+        var at_end = (i == rp)
+        var c = Int(p[i]) if not at_end else 44
+        if not at_end:
+            if c == 40 or c == 91 or c == 123:
+                depth += 1
+            elif c == 41 or c == 93 or c == 125:
+                if depth > 0:
+                    depth -= 1
+        if at_end or (depth == 0 and c == 44):
+            var s = seg_start
+            while s < i and (Int(p[s]) == 32 or Int(p[s]) == 9):
+                s += 1
+            var seg = str_strip(substr(raw_line, s, i))
+            if (
+                not starts_with(seg, "mut ")
+                and not starts_with(seg, "out ")
+                and not starts_with(seg, "var ")
+                and not starts_with(seg, "owned ")
+                and starts_with(seg, pname)
+            ):
+                var after_idx = pname.byte_length()
+                if after_idx < seg.byte_length():
+                    var ac = Int(seg.unsafe_ptr()[after_idx])
+                    if ac == 58 or ac == 32 or ac == 61:
+                        return substr(raw_line, 0, s) + "mut " + substr(raw_line, s, n)
+            seg_start = i + 1
+    return String()
+
+
+def _add_missing_colon_line(raw_line: String) -> String:
+    var parts = _split_mojo_comment(raw_line)
+    var code = parts[0]
+    var cmt = parts[1]
+    var ce = code.byte_length()
+    while ce > 0 and (Int(code.unsafe_ptr()[ce - 1]) == 32 or Int(code.unsafe_ptr()[ce - 1]) == 9):
+        ce -= 1
+    if ce == 0 or Int(code.unsafe_ptr()[ce - 1]) == 58:
+        return String()
+    var tail_sp = substr(code, ce, code.byte_length())
+    return substr(code, 0, ce) + ":" + tail_sp + cmt
+
+
+def _is_mojo_if_line(t: String) -> Bool:
+    var code = str_strip(_split_mojo_comment(t)[0])
+    if not ends_with(code, ":"):
+        return False
+    return (starts_with(code, "if ") and code.byte_length() > 4) or (starts_with(code, "elif ") and code.byte_length() > 6)
+
+
+def _negate_mojo_expr(expr: String) -> String:
+    var s = str_strip(expr)
+    if s.byte_length() == 0:
+        return s
+    if starts_with(s, "not "):
+        var rest = str_strip(substr(s, 4, s.byte_length()))
+        if starts_with(rest, "(") and ends_with(rest, ")"):
+            var depth = 0
+            var wraps_all = True
+            for i in range(rest.byte_length()):
+                var c = Int(rest.unsafe_ptr()[i])
+                if c == 40:
+                    depth += 1
+                elif c == 41:
+                    depth -= 1
+                    if depth == 0 and i < rest.byte_length() - 1:
+                        wraps_all = False
+                        break
+            if wraps_all:
+                return str_strip(substr(rest, 1, rest.byte_length() - 1))
+        return rest
+    # Top-level scan for `and`/`or` or single relational / membership operator
+    var n = s.byte_length()
+    var p = s.unsafe_ptr()
+    var depth = 0
+    var in_dq = False
+    var in_sq = False
+    var has_logic = False
+    var op_pos = -1
+    var op_len = 0
+    var op_inv = String()
+    for i in range(n):
+        var c = Int(p[i])
+        if not in_sq and c == 34 and (i == 0 or Int(p[i - 1]) != 92):
+            in_dq = not in_dq
+            continue
+        if not in_dq and c == 39 and (i == 0 or Int(p[i - 1]) != 92):
+            in_sq = not in_sq
+            continue
+        if in_dq or in_sq:
+            continue
+        if c == 40 or c == 91 or c == 123:
+            depth += 1
+        elif c == 41 or c == 93 or c == 125:
+            if depth > 0:
+                depth -= 1
+        elif depth == 0:
+            if i + 5 <= n and substr(s, i, i + 5) == " and ":
+                has_logic = True
+                break
+            if i + 4 <= n and substr(s, i, i + 4) == " or ":
+                has_logic = True
+                break
+            if op_pos < 0:
+                var nxt = Int(p[i + 1]) if i + 1 < n else 0
+                if c == 61 and nxt == 61:
+                    op_pos = i
+                    op_len = 2
+                    op_inv = "!="
+                elif c == 33 and nxt == 61:
+                    op_pos = i
+                    op_len = 2
+                    op_inv = "=="
+                elif c == 60 and nxt == 61:
+                    op_pos = i
+                    op_len = 2
+                    op_inv = ">"
+                elif c == 62 and nxt == 61:
+                    op_pos = i
+                    op_len = 2
+                    op_inv = "<"
+                elif c == 60 and nxt != 60:
+                    op_pos = i
+                    op_len = 1
+                    op_inv = ">="
+                elif c == 62 and nxt != 62:
+                    op_pos = i
+                    op_len = 1
+                    op_inv = "<="
+                elif i + 8 <= n and substr(s, i, i + 8) == " not in ":
+                    op_pos = i
+                    op_len = 8
+                    op_inv = "in"
+                elif i + 4 <= n and substr(s, i, i + 4) == " in ":
+                    op_pos = i
+                    op_len = 4
+                    op_inv = "not in"
+                elif i + 8 <= n and substr(s, i, i + 8) == " is not ":
+                    op_pos = i
+                    op_len = 8
+                    op_inv = "is"
+                elif i + 4 <= n and substr(s, i, i + 4) == " is ":
+                    op_pos = i
+                    op_len = 4
+                    op_inv = "is not"
+    if not has_logic and op_pos > 0:
+        var lhs = str_strip(substr(s, 0, op_pos))
+        var rhs = str_strip(substr(s, op_pos + op_len, n))
+        return lhs + " " + op_inv + " " + rhs
+    if has_logic:
+        return "not (" + s + ")"
+    return "not " + s
+
+
+def _infer_mojo_var_type(raw_line: String) -> Tuple[String, String]:
+    """For `var x = <literal/Type(...)>`, return (inferred_type, short_preview) if unambiguous."""
+    var code = str_strip(_split_mojo_comment(raw_line)[0])
+    if not starts_with(code, "var "):
+        return (String(), String())
+    var rest = str_strip(substr(code, 4, code.byte_length()))
+    var eq = str_find(rest, "=")
+    if eq <= 0:
+        return (String(), String())
+    var lhs = str_strip(substr(rest, 0, eq))
+    # Already typed (`var x: Int = 0`) or tuple unpacking (`var a, b = ...`)
+    if str_find(lhs, ":") >= 0 or str_find(lhs, ",") >= 0 or str_find(lhs, " ") >= 0:
+        return (String(), String())
+    var rhs = str_strip(substr(rest, eq + 1, rest.byte_length()))
+    if rhs.byte_length() == 0:
+        return (String(), String())
+    var ty = String()
+    if rhs == "True" or rhs == "False":
+        ty = "Bool"
+    elif (starts_with(rhs, "\"") and ends_with(rhs, "\"") and rhs.byte_length() >= 2) or (starts_with(rhs, "'") and ends_with(rhs, "'") and rhs.byte_length() >= 2):
+        ty = "String"
+    else:
+        # Check pure integer or float literal (optional leading '-')
+        var s0 = 1 if starts_with(rhs, "-") else 0
+        if s0 < rhs.byte_length():
+            var p = rhs.unsafe_ptr()
+            var c0 = Int(p[s0])
+            if c0 >= 48 and c0 <= 57:
+                var is_int = True
+                var is_flt = True
+                var saw_dot = False
+                var is_hex = s0 + 2 < rhs.byte_length() and c0 == 48 and (Int(p[s0 + 1]) == 120 or Int(p[s0 + 1]) == 88)
+                for i in range(s0 + (2 if is_hex else 0), rhs.byte_length()):
+                    var ch = Int(p[i])
+                    if ch == 95:
+                        continue
+                    if is_hex:
+                        var hx = (ch >= 48 and ch <= 57) or (ch >= 65 and ch <= 70) or (ch >= 97 and ch <= 102)
+                        if not hx:
+                            is_int = False
+                            is_flt = False
+                            break
+                    elif ch >= 48 and ch <= 57:
+                        continue
+                    elif ch == 46 and not saw_dot:
+                        saw_dot = True
+                        is_int = False
+                    else:
+                        is_int = False
+                        is_flt = False
+                        break
+                if is_int:
+                    ty = "Int"
+                elif is_flt and saw_dot:
+                    ty = "Float64"
+            elif c0 >= 65 and c0 <= 90 and s0 == 0:
+                # Uppercase constructor call: `List[Int]()`, `Float64(...)`, `Path(...)`
+                var lp = str_find(rhs, "(")
+                if lp > 0 and ends_with(rhs, ")"):
+                    var depth = 0
+                    var balanced = True
+                    for i in range(lp, rhs.byte_length()):
+                        var ch = Int(p[i])
+                        if ch == 40:
+                            depth += 1
+                        elif ch == 41:
+                            depth -= 1
+                            if depth == 0 and i < rhs.byte_length() - 1:
+                                balanced = False
+                                break
+                    if balanced and depth == 0:
+                        var cand = str_strip(substr(rhs, 0, lp))
+                        if cand.byte_length() > 0 and str_find(cand, ".") < 0:
+                            ty = cand
+    if ty.byte_length() == 0:
+        return (String(), String())
+    return (ty, "var " + lhs + ": " + ty + " = " + rhs)
+
+
 def collect_intentions(
     text: String,
     path: String,
@@ -836,14 +1563,124 @@ def collect_intentions(
     if caret_line1 < 1 or caret_line1 > len(lines):
         return out^
 
-    # 1) Compiler fix-its on current line (all file types)
+    var raw_line = trim_cr(lines[caret_line1 - 1])
+    var t = str_strip(raw_line)
+    var is_mojo = _is_mojo_or_py_path(path)
+    var saw_wrap_try_qf = False
+
+    # 1) Compiler fix-its AND synthesized Mojo Quick Fixes on current line
     for i in range(len(diags)):
         var d = diags[i].copy()
-        if path.byte_length() > 0 and path_eq(d.path, path) and d.fix_text.byte_length() > 0 and d.fix_line > 0:
-            if d.line == caret_line1 or d.fix_line == caret_line1:
-                out.append(Intention("Quick Fix: " + d.fix_text, d.message, INT_FIXIT, d.fix_text, i))
+        if path.byte_length() > 0 and not path_eq(d.path, path):
+            continue
+        var on_line = (d.line == caret_line1) or (d.fix_line == caret_line1 and d.fix_line > 0)
+        if not on_line:
+            continue
+        if d.fix_text.byte_length() > 0 and d.fix_line > 0:
+            var qtitle = "Quick Fix: " + d.fix_text
+            if not _has_title(out, qtitle):
+                out.append(Intention(qtitle, d.message, INT_FIXIT, d.fix_text, i))
+            continue
+        if not is_mojo:
+            continue
 
-    if not _is_mojo_or_py_path(path):
+        var msg = d.message
+
+        # 1a) Type conversion mismatch: `cannot implicitly convert '<From>' value to '<To>'`
+        var conv = _extract_convert_types(msg)
+        if conv[0].byte_length() > 0 and conv[1].byte_length() > 0:
+            var from_ty = _normalize_mojo_type(conv[0])
+            var to_ty = conv[1]
+            var col0 = max(0, d.col - 1)
+            # Fix A: update parameter / variable type annotation `: <to_ty>` -> `: <from_ty>`
+            var rep = _replace_type_annot_before_eq(raw_line, col0, to_ty, from_ty)
+            if rep[0].byte_length() > 0:
+                var qtitle = "Change type '" + to_ty + "' to '" + from_ty + "'"
+                if not _has_title(out, qtitle):
+                    out.append(Intention(qtitle, rep[1], INT_QUICK_REPLACE_LINE, String(caret_line1) + "|" + rep[0], i))
+            # Fix A2: on `return <expr>`, update enclosing function's return type `-> <to_ty>` -> `-> <from_ty>`
+            if starts_with(t, "return "):
+                var def_idx = _find_enclosing_def_line(lines, caret_line1 - 1)
+                if def_idx >= 0:
+                    var rrep = _replace_def_return_type(trim_cr(lines[def_idx]), to_ty, from_ty)
+                    if rrep[0].byte_length() > 0:
+                        var qtitle = "Change return type '" + to_ty + "' to '" + from_ty + "'"
+                        if not _has_title(out, qtitle):
+                            out.append(Intention(qtitle, rrep[1], INT_QUICK_REPLACE_LINE, String(def_idx + 1) + "|" + rrep[0], i))
+            # Fix B: wrap offending expression in target type constructor `<to_ty>(expr)`
+            if _is_simple_ctor_type(to_ty):
+                var sp = _extract_expr_span_at(raw_line, col0)
+                if sp[0] >= 0 and sp[1] > sp[0]:
+                    var expr = substr(raw_line, sp[0], sp[1])
+                    if not starts_with(expr, to_ty + "("):
+                        var wrapped = substr(raw_line, 0, sp[0]) + to_ty + "(" + expr + ")" + substr(raw_line, sp[1], raw_line.byte_length())
+                        var qtitle = "Convert value with '" + to_ty + "(...)'"
+                        if not _has_title(out, qtitle):
+                            out.append(Intention(qtitle, expr + " → " + to_ty + "(" + expr + ")", INT_QUICK_REPLACE_LINE, String(caret_line1) + "|" + wrapped, i))
+
+        # 1b) Unknown declaration -> high-priority stdlib Auto-Import Quick Fix
+        if starts_with(msg, "use of unknown declaration "):
+            var sym = _extract_quoted_after(msg, "use of unknown declaration ")
+            if sym.byte_length() > 0:
+                var imp = _stdlib_import_for_symbol(sym)
+                if imp.byte_length() > 0 and not _is_symbol_already_imported(text, sym):
+                    var qtitle = "Import '" + sym + "'"
+                    if not _has_title(out, qtitle):
+                        out.append(Intention(qtitle, imp, INT_AUTO_IMPORT, imp, i))
+
+        # 1c) Unhandled raise -> Add `raises` to enclosing function + Surround with try/except
+        if (
+            str_find(msg, "declare 'raises'") >= 0
+            or str_find(msg, "may raise") >= 0
+            or str_find(msg, "cannot raise") >= 0
+            or str_find(msg, "without 'raises'") >= 0
+        ):
+            var def_idx = _find_enclosing_def_line(lines, caret_line1 - 1)
+            if def_idx >= 0:
+                var def_raw = trim_cr(lines[def_idx])
+                var with_raises = _add_raises_to_def_line(def_raw)
+                if with_raises.byte_length() > 0:
+                    var dname = _extract_mojo_def_name(def_raw)
+                    var qtitle = ("Add 'raises' to '" + dname + "'") if dname.byte_length() > 0 else "Add 'raises' to function signature"
+                    if not _has_title(out, qtitle):
+                        out.append(Intention(qtitle, str_strip(with_raises), INT_QUICK_REPLACE_LINE, String(def_idx + 1) + "|" + with_raises, i))
+            if not saw_wrap_try_qf and not starts_with(t, "def ") and not starts_with(t, "fn "):
+                saw_wrap_try_qf = True
+                out.append(Intention("Surround with try / except", "Catch raised error locally with try / except", INT_WRAP_TRY, "", i))
+
+        # 1d) Mutability error -> Add `mut` to enclosing parameter or declare `var`
+        if (
+            str_find(msg, "must be mutable") >= 0
+            or str_find(msg, "cannot mutate") >= 0
+            or str_find(msg, "immutable") >= 0
+        ):
+            var col0 = max(0, d.col - 1)
+            var sp = _extract_expr_span_at(raw_line, col0)
+            var ident = String()
+            if sp[0] >= 0:
+                var ie = sp[0]
+                while ie < raw_line.byte_length() and _is_ident_byte(Int(raw_line.unsafe_ptr()[ie])):
+                    ie += 1
+                if ie > sp[0]:
+                    ident = substr(raw_line, sp[0], ie)
+            if ident.byte_length() > 0:
+                var def_idx = _find_enclosing_def_line(lines, caret_line1 - 1)
+                if def_idx >= 0:
+                    var mut_def = _add_mut_to_param_in_def(trim_cr(lines[def_idx]), ident)
+                    if mut_def.byte_length() > 0:
+                        var qtitle = "Make parameter '" + ident + "' mutable (mut)"
+                        if not _has_title(out, qtitle):
+                            out.append(Intention(qtitle, str_strip(mut_def), INT_QUICK_REPLACE_LINE, String(def_idx + 1) + "|" + mut_def, i))
+
+        # 1e) Missing trailing colon (`expected ':'`)
+        if str_find(msg, "expected ':'") >= 0:
+            var with_col = _add_missing_colon_line(raw_line)
+            if with_col.byte_length() > 0:
+                var qtitle = "Add missing ':'"
+                if not _has_title(out, qtitle):
+                    out.append(Intention(qtitle, str_strip(with_col), INT_QUICK_REPLACE_LINE, String(caret_line1) + "|" + with_col, i))
+
+    if not is_mojo:
         return out^
 
     # 2) Auto-import missing Mojo stdlib symbol under caret
@@ -851,24 +1688,42 @@ def collect_intentions(
     if word.byte_length() > 0:
         var imp = _stdlib_import_for_symbol(word)
         if imp.byte_length() > 0 and not _is_symbol_already_imported(text, word):
-            out.append(Intention("Import '" + word + "'", imp, INT_AUTO_IMPORT, imp, -1))
+            var ititle = "Import '" + word + "'"
+            if not _has_title(out, ititle):
+                out.append(Intention(ititle, imp, INT_AUTO_IMPORT, imp, -1))
 
-    var raw_line = trim_cr(lines[caret_line1 - 1])
-    var t = str_strip(raw_line)
-
-    # 3) Convert def <-> fn
-    if starts_with(t, "def "):
-        out.append(Intention("Convert 'def' to 'fn'", "Switch to strict Mojo fn declaration", INT_TOGGLE_DEF_FN, "fn", -1))
-    elif starts_with(t, "fn "):
-        out.append(Intention("Convert 'fn' to 'def'", "Switch to flexible Mojo def declaration", INT_TOGGLE_DEF_FN, "def", -1))
+    # 3) Mojo function / signature context actions
+    if starts_with(t, "fn "):
+        out.append(Intention("Convert 'fn' to 'def'", "Migrate removed Mojo fn syntax to def", INT_TOGGLE_DEF_FN, "def", -1))
+    if starts_with(t, "def ") or starts_with(t, "fn "):
+        if _def_has_raises(raw_line):
+            var no_raises = _remove_raises_from_def_line(raw_line)
+            if no_raises.byte_length() > 0:
+                out.append(Intention("Remove 'raises' from function signature", "Mark function as non-raising", INT_QUICK_REPLACE_LINE, String(caret_line1) + "|" + no_raises, -1))
+        else:
+            var add_r = _add_raises_to_def_line(raw_line)
+            if add_r.byte_length() > 0:
+                out.append(Intention("Add 'raises' to function signature", "Allow function to propagate errors", INT_QUICK_REPLACE_LINE, String(caret_line1) + "|" + add_r, -1))
+        if _add_return_none_to_def_line(raw_line).byte_length() > 0:
+            out.append(Intention("Add return type '-> None'", "Explicitly annotate function as returning None", INT_MOJO_ADD_RETURN_NONE, "", -1))
 
     # 4) Add docstring stub for def / fn / struct / trait
     if (starts_with(t, "def ") or starts_with(t, "fn ") or starts_with(t, "struct ") or starts_with(t, "trait ")) and not _has_docstring_below(lines, caret_line1 - 1):
         out.append(Intention("Insert docstring stub", "Add triple-quoted documentation comment", INT_ADD_DOCSTRING, "", -1))
 
-    # 5) Surround statement with try / except
+    # 5) Invert Mojo `if` / `elif` condition
+    if _is_mojo_if_line(t):
+        out.append(Intention("Invert 'if' condition", "Negate condition in current if statement", INT_MOJO_INVERT_IF, "", -1))
+
+    # 6) Add explicit type annotation to `var x = <literal / Type(...)>`
+    var inferred = _infer_mojo_var_type(raw_line)
+    if inferred[0].byte_length() > 0:
+        out.append(Intention("Add explicit type ': " + inferred[0] + "'", inferred[1], INT_MOJO_ADD_TYPE, inferred[0], -1))
+
+    # 7) Surround statement with try / except
     if (
-        t.byte_length() > 0
+        not saw_wrap_try_qf
+        and t.byte_length() > 0
         and not starts_with(t, "#")
         and not starts_with(t, "def ")
         and not starts_with(t, "fn ")
@@ -876,11 +1731,18 @@ def collect_intentions(
         and not starts_with(t, "trait ")
         and not starts_with(t, "from ")
         and not starts_with(t, "import ")
+        and not starts_with(t, "else:")
+        and not starts_with(t, "elif ")
+        and not starts_with(t, "except")
+        and not starts_with(t, "finally:")
+        and t != "pass"
+        and t != "break"
+        and t != "continue"
     ):
         out.append(Intention("Surround with try / except", "Wrap current line in error handling block", INT_WRAP_TRY, "", -1))
 
-    # 6) Optimize & sort imports
-    if _count_import_lines(lines) >= 2:
+    # 8) Optimize & sort imports (only when imports can actually be optimized or caret is on an import)
+    if _count_import_lines(lines) >= 2 and (starts_with(t, "from ") or starts_with(t, "import ") or optimize_imports(text) != text):
         out.append(Intention("Optimize & sort imports", "Deduplicate and group stdlib / local imports (Ctrl+Alt+O)", INT_OPTIMIZE_IMPORTS, "", -1))
 
     return out^
@@ -1107,6 +1969,88 @@ def wrap_line_try_except(text: String, line1: Int) -> String:
         else:
             out += trim_cr(lines[i])
     return out^
+
+
+def apply_replace_line_payload(text: String, payload: String) -> String:
+    """Apply a synthesized Quick-Fix payload encoded as `<line1>|<new_line>`."""
+    var sep = str_find(payload, "|")
+    if sep <= 0:
+        return text
+    var ln_str = substr(payload, 0, sep)
+    var line1 = 0
+    try:
+        line1 = Int(ln_str)
+    except e:
+        return text
+    var new_line = substr(payload, sep + 1, payload.byte_length())
+    var lines = split_lines(text)
+    if line1 < 1 or line1 > len(lines):
+        return text
+    lines[line1 - 1] = new_line
+    return _join_lines(lines)
+
+
+def invert_mojo_if_line(text: String, line1: Int) -> String:
+    var lines = split_lines(text)
+    if line1 < 1 or line1 > len(lines):
+        return text
+    var raw = trim_cr(lines[line1 - 1])
+    var ind = _indent_count(raw)
+    var parts = _split_mojo_comment(str_strip(raw))
+    var code = str_strip(parts[0])
+    var cmt = parts[1]
+    if not ends_with(code, ":"):
+        return text
+    var kw = String()
+    var cond = String()
+    if starts_with(code, "if "):
+        kw = "if "
+        cond = str_strip(substr(code, 3, code.byte_length() - 1))
+    elif starts_with(code, "elif "):
+        kw = "elif "
+        cond = str_strip(substr(code, 5, code.byte_length() - 1))
+    else:
+        return text
+    var inv = _negate_mojo_expr(cond)
+    var tail = ("  " + cmt) if cmt.byte_length() > 0 else ""
+    lines[line1 - 1] = spaces(ind) + kw + inv + ":" + tail
+    return _join_lines(lines)
+
+
+def add_mojo_var_type_line(text: String, line1: Int, ty: String) -> String:
+    if ty.byte_length() == 0:
+        return text
+    var lines = split_lines(text)
+    if line1 < 1 or line1 > len(lines):
+        return text
+    var raw = trim_cr(lines[line1 - 1])
+    var ind = _indent_count(raw)
+    var parts = _split_mojo_comment(str_strip(raw))
+    var code = str_strip(parts[0])
+    var cmt = parts[1]
+    if not starts_with(code, "var "):
+        return text
+    var eq = str_find(code, "=")
+    if eq <= 4:
+        return text
+    var lhs = str_strip(substr(code, 4, eq))
+    if str_find(lhs, ":") >= 0:
+        return text
+    var rhs = str_strip(substr(code, eq + 1, code.byte_length()))
+    var tail = ("  " + cmt) if cmt.byte_length() > 0 else ""
+    lines[line1 - 1] = spaces(ind) + "var " + lhs + ": " + ty + " = " + rhs + tail
+    return _join_lines(lines)
+
+
+def add_mojo_return_none_line(text: String, line1: Int) -> String:
+    var lines = split_lines(text)
+    if line1 < 1 or line1 > len(lines):
+        return text
+    var updated = _add_return_none_to_def_line(trim_cr(lines[line1 - 1]))
+    if updated.byte_length() == 0:
+        return text
+    lines[line1 - 1] = updated
+    return _join_lines(lines)
 
 
 # ---------------------------------------------------------------------------
