@@ -76,8 +76,14 @@ jobs:
         run: |
           $v = $env:RELEASE_VERSION
           $files = @('moJoJoSetup.exe', "moJoJo-$v-Setup-x64.msi", "moJoJo-$v-win-x64.zip", 'SHA256SUMS.txt')
-          $notes = (Resolve-Path 'packaging\release-notes.md').Path
+          $notes = "packaging\releases\$env:RELEASE_TAG.md"
+          $extra = @()
+          if (!(Test-Path -LiteralPath $notes)) {
+            $notes = 'packaging\release-notes.md'
+            $extra += '--generate-notes'
+          }
+          $notes = (Resolve-Path -LiteralPath $notes).Path
           Set-Location build\release
           foreach ($file in $files) { if (!(Test-Path -LiteralPath $file)) { throw "Missing $file" } }
-          gh release create $env:RELEASE_TAG @files --target $env:GITHUB_SHA --title "moJoJo $v" --notes-file $notes --latest
+          gh release create $env:RELEASE_TAG @files --target $env:GITHUB_SHA --title "moJoJo $v" --notes-file $notes --latest @extra
           if ($LASTEXITCODE) { throw 'Release upload failed' }
