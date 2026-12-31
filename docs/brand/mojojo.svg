@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 248" width="1200" height="248" role="img" aria-labelledby="title">
+  <title id="title">moJoJo · Mojo IDE for Windows x64</title>
+  <defs>
+    <linearGradient id="mark" x2="1" y2="1">
+      <stop stop-color="#ff7234"/><stop offset="1" stop-color="#3574f0"/>
+    </linearGradient>
+    <radialGradient id="field" cx=".82" cy="1" r=".65" gradientTransform="matrix(1 0 0 1.8 0 -.85)">
+      <stop stop-color="#203363"/><stop offset=".57" stop-color="#141e36"/><stop offset="1" stop-color="#0e1320"/>
+    </radialGradient>
+    <linearGradient id="pulse" gradientUnits="userSpaceOnUse" x1="570" x2="1250">
+      <stop stop-color="#417efb" stop-opacity="0"/><stop offset=".23" stop-color="#528aff"/>
+      <stop offset=".42" stop-color="#94bbff"/><stop offset=".58" stop-color="#a18bff"/>
+      <stop offset=".8" stop-color="#ff8150"/><stop offset="1" stop-color="#ffb16d"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="1.1" fill="#91adf3" opacity=".26"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="248" rx="24"/></clipPath>
+    <path id="wave" d="M535 208 C690 220 702 29 788 54 S915 304 1023 100 S1158 43 1302 85"/>
+    <g id="band">
+      <use xlink:href="#wave"/><use xlink:href="#wave" transform="translate(5 4)"/>
+      <use xlink:href="#wave" transform="translate(10 8)"/><use xlink:href="#wave" transform="translate(15 12)"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="248" fill="url(#field)"/>
+    <path fill="url(#grid)" d="M576 0H1200V248H576Z"/>
+    <g fill="none" stroke="url(#pulse)" stroke-width="1.7">
+      <use xlink:href="#band"/>
+      <use xlink:href="#band" transform="translate(20 16)" opacity=".9"/>
+      <use xlink:href="#band" transform="translate(40 32)" opacity=".78"/>
+      <use xlink:href="#band" transform="translate(60 48)" opacity=".66"/>
+      <use xlink:href="#band" transform="translate(80 64)" opacity=".54"/>
+      <use xlink:href="#band" transform="translate(100 80)" opacity=".4"/>
+      <use xlink:href="#band" transform="translate(120 96)" opacity=".25"/>
+    </g>
+    <g transform="translate(58 48) scale(.594)">
+      <rect x="10" y="10" width="236" height="236" rx="61" fill="url(#mark)"/>
+      <rect x="41" y="41" width="174" height="174" rx="31" fill="#18191d"/>
+      <path d="M77 166V84L128 133L179 84V166" fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="21"/>
+      <rect x="70" y="185" width="73" height="14" rx="7" fill="#ff8540"/>
+    </g>
+    <g font-family="Inter,Segoe UI,Arial,sans-serif">
+      <text x="237" y="137" font-size="98" font-weight="750" letter-spacing="-4" fill="#fafbff">moJoJo</text>
+      <text x="241" y="181" font-size="27" font-weight="500" fill="#bdcdea">Mojo IDE for Windows x64</text>
+    </g>
+  </g>
+</svg>
